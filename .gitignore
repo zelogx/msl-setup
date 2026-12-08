@@ -8,5 +8,6 @@ logs/
 backup/
 sdn_backup/
 rbac_backup/
+nb_cert_backup/
 docs/generated/
 docs/pritunl_config_reference.md

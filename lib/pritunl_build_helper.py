@@ -46,6 +46,8 @@ from typing import Dict, List, Optional, Tuple, Union
 
 ENV_PATH = "/root/.env"
 LOG_FILE = "/var/log/pritunl_vm_validation.log"
+# DNS server pushed to the VPN clients when .env has no VPN_DNS_IP (made by an older 00)
+DEFAULT_VPN_DNS_IP = "1.1.1.1"
 
 
 ################################################################################
@@ -673,7 +675,7 @@ def create_server(
     vm_ip: str,
     host_id: str,
     pt_ig_ip: str,
-    dns_ip1: str,
+    vpn_dns_ip: str,
     config: ServerConfig,
 ) -> Tuple[str, bool, str]:
     try:
@@ -691,7 +693,7 @@ def create_server(
             "dh_param_bits": 2048,
             "dh_params": dh_params,
             "dns_mapping": False,
-            "dns_servers": ["1.1.1.1"],
+            "dns_servers": [vpn_dns_ip],
             "dynamic_firewall": False,
             "force_connect": False,
             "fragment": None,
@@ -785,7 +787,6 @@ def validate_env_mongodb(env: Dict[str, str]) -> None:
         "PF_ST_OV",
         "PF_ST_WG",
         "PT_IG_IP",
-        "DNS_IP1",
     ]
     missing = [key for key in required_keys if key not in env or env[key] == ""]
 
@@ -855,6 +856,9 @@ def run_mongodb(args: argparse.Namespace) -> int:
 
     configs = build_server_configs(env)
     log_info(f"Generating {num_pj} Pritunl VPN servers with {workers} workers...")
+    vpn_dns_ip = env.get("VPN_DNS_IP") or DEFAULT_VPN_DNS_IP
+    log_info(f"DNS server for the VPN clients: {vpn_dns_ip}"
+             + ("" if env.get("VPN_DNS_IP") else " (VPN_DNS_IP not in .env; default)"))
 
     success = True
     completed = 0
@@ -867,7 +871,7 @@ def run_mongodb(args: argparse.Namespace) -> int:
                     args.vm_ip,
                     host_id,
                     env["PT_IG_IP"],
-                    env["DNS_IP1"],
+                    vpn_dns_ip,
                     config,
                 )
                 for config in configs

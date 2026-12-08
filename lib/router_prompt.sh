@@ -10,10 +10,12 @@
 #
 # Main functions/commands used:
 #   - prompt_router_setup: Static route / port forward guidance (01)
+#   - router_prompt_save_cleanup_values: Read the values for the cleanup
+#     guidance from the backup .env (before the restore deletes the backup)
 #   - prompt_router_cleanup: "no longer needed" guidance (01 --restore, 99)
 #
 # Dependencies:
-#   - .env, lib/common.sh, messages_*.sh
+#   - .env (setup) / sdn_backup/.env (cleanup), lib/common.sh, messages_*.sh
 ################################################################################
 
 print_usage_router() {
@@ -59,6 +61,8 @@ parse_args_router() {
 #              is a terminal, so that the guidance stands out. Empty otherwise
 #              (no escape codes in logs or pipes).
 ################################################################################
+ROUTER_CLEANUP_VALUES=()
+
 router_prompt_colors() {
   if [[ -t 1 ]]; then
     ROUTER_PROMPT_COLOR=$'\033[36m'
@@ -97,12 +101,16 @@ _router_prompt_load_env() {
 ################################################################################
 prompt_router_setup() {
   local cluster_env="/etc/pve/mslsetup/cluster.env"
-  local gateway main_vip v
+  local gateway main_vip v need
 
   _router_prompt_load_env
 
-  # Ensure required vars exist
-  local need=(PJALL_CIDR PVE_IP PF_ST_OV PF_ED_OV PF_ST_WG PF_ED_WG PT_IG_IP)
+  # Ensure required vars exist (the ports depend on the VPN type)
+  if [[ "${VPN_TYPE-}" == "netbird" ]]; then
+    need=(PJALL_CIDR PVE_IP NB_TCP_PORT NB_UDP_PORT PT_IG_IP)
+  else
+    need=(PJALL_CIDR PVE_IP PF_ST_OV PF_ED_OV PF_ST_WG PF_ED_WG PT_IG_IP)
+  fi
   for v in "${need[@]}"; do
     if [[ -z "${!v-}" ]]; then
       log_warn "router prompt: ${v} is missing in .env"
@@ -126,10 +134,56 @@ prompt_router_setup() {
   echo "${MSG_ROUTER_INTRO}"
   echo
   msg_printf ROUTER_STATIC_ROUTE_LINE "${PJALL_CIDR-}" "${gateway}"
-  msg_printf ROUTER_PF_OV_LINE "${PF_ST_OV-}" "${PF_ED_OV-}" "${PT_IG_IP-}"
-  msg_printf ROUTER_PF_WG_LINE "${PF_ST_WG-}" "${PF_ED_WG-}" "${PT_IG_IP-}"
+  _router_prompt_vpn_lines "${VPN_TYPE-}" "${PT_IG_IP-}" \
+    "${PF_ST_OV-}" "${PF_ED_OV-}" "${PF_ST_WG-}" "${PF_ED_WG-}" "${NB_TCP_PORT-}" "${NB_UDP_PORT-}"
+  if [[ "${VPN_TYPE-}" == "netbird" ]]; then
+    # The address of the CT is known after 02 (prompt_router_ipv6_inbound)
+    echo "${MSG_ROUTER_NB_IPV6_LATER}"
+  fi
   echo "========================================"
   printf '%s' "${ROUTER_PROMPT_RESET}"
+}
+
+################################################################################
+# Function: _router_prompt_vpn_lines
+# Description: Print the router lines of the VPN server: Pritunl: the OpenVPN /
+#              WireGuard port forwards (UDP ranges). NetBird: the TCP / UDP
+#              port forwards. No static route of VPN_POOL: the access of the
+#              administrators to the MainLAN uses masquerade (REVIEW_NOTES F-39)
+# Usage: _router_prompt_vpn_lines <vpn_type> <pt_ig_ip>
+#          <pf_st_ov> <pf_ed_ov> <pf_st_wg> <pf_ed_wg> <nb_tcp_port> <nb_udp_port>
+################################################################################
+_router_prompt_vpn_lines() {
+  if [[ "$1" == "netbird" ]]; then
+    msg_printf ROUTER_PF_NB_LINE "$7" "TCP" "$2"
+    msg_printf ROUTER_PF_NB_LINE "$8" "UDP" "$2"
+  else
+    msg_printf ROUTER_PF_OV_LINE "$3" "$4" "$2"
+    msg_printf ROUTER_PF_WG_LINE "$5" "$6" "$2"
+  fi
+}
+
+################################################################################
+# Function: router_prompt_save_cleanup_values
+# Description: Read PJALL_CIDR, the ports (both VPN types), PT_IG_IP and
+#              VPN_TYPE from the given .env (the backup .env, i.e. the
+#              values used for the install) into ROUTER_CLEANUP_VALUES. Call it before the restore: a
+#              successful 0102 --restore deletes the backup. Leaves the array
+#              empty if the file does not exist (nothing was installed).
+#
+# Main commands/functions used:
+#   - source (in a subshell): Read the .env without changing the caller's variables
+################################################################################
+router_prompt_save_cleanup_values() {
+  local env_file="$1"
+  ROUTER_CLEANUP_VALUES=()
+  [[ -f "${env_file}" ]] || return 0
+  mapfile -t ROUTER_CLEANUP_VALUES < <(
+    # shellcheck disable=SC1090
+    source "${env_file}"
+    printf '%s\n' "${PJALL_CIDR-}" "${PF_ST_OV-}" "${PF_ED_OV-}" "${PF_ST_WG-}" "${PF_ED_WG-}" "${PT_IG_IP-}" \
+      "${VPN_TYPE-}" "${NB_TCP_PORT-}" "${NB_UDP_PORT-}"
+  )
 }
 
 ################################################################################
@@ -137,14 +191,19 @@ prompt_router_setup() {
 # Description: After a restore / uninstall, tell the user that the static route
 #              and port forwards on the router are no longer needed.
 #              Shown once at the end of 01_networkSetup.sh --restore and
-#              99_uninstall.sh. Prints nothing if .env has no values.
+#              99_uninstall.sh, with the values saved by
+#              router_prompt_save_cleanup_values. Prints nothing if no values
+#              were saved.
 #
 # Main commands/functions used:
 #   - msg_printf: Localized lines
 ################################################################################
 prompt_router_cleanup() {
-  _router_prompt_load_env
-  [[ -n "${PJALL_CIDR-}" ]] || return 0
+  local -a v=("${ROUTER_CLEANUP_VALUES[@]}")
+  (( ${#v[@]} == 9 )) || return 0
+  # 0 PJALL_CIDR, 1-4 PF_ST_OV PF_ED_OV PF_ST_WG PF_ED_WG, 5 PT_IG_IP,
+  # 6 VPN_TYPE, 7-8 NB_TCP_PORT NB_UDP_PORT
+  [[ -n "${v[0]}" ]] || return 0
 
   router_prompt_colors
   echo
@@ -154,9 +213,40 @@ prompt_router_cleanup() {
   echo "----------------------------------------"
   echo "${MSG_ROUTER_CLEANUP_INTRO}"
   echo
-  msg_printf ROUTER_CLEANUP_ROUTE_LINE "${PJALL_CIDR}"
-  msg_printf ROUTER_PF_OV_LINE "${PF_ST_OV-}" "${PF_ED_OV-}" "${PT_IG_IP-}"
-  msg_printf ROUTER_PF_WG_LINE "${PF_ST_WG-}" "${PF_ED_WG-}" "${PT_IG_IP-}"
+  msg_printf ROUTER_CLEANUP_ROUTE_LINE "${v[0]}"
+  _router_prompt_vpn_lines "${v[6]}" "${v[5]}" "${v[1]}" "${v[2]}" "${v[3]}" "${v[4]}" "${v[7]}" "${v[8]}"
+  if [[ "${v[6]}" == "netbird" ]]; then
+    msg_printf ROUTER_CLEANUP_NB_IPV6_LINE "${v[7]}" "${v[8]}"
+  fi
+  echo "========================================"
+  printf '%s' "${ROUTER_PROMPT_RESET}"
+}
+
+################################################################################
+# Function: prompt_router_ipv6_inbound
+# Description: NetBird without incoming IPv4 (DS-Lite): the incoming IPv6 the
+#              router must allow to the NetBird CT, with its address. Shown at
+#              the end of 02_vpnSetup.sh: the CT is created again by every run
+#              of 02 and its IPv6 address changes (REVIEW_NOTES F-38), so the
+#              rules of the previous address are to be replaced.
+# Usage: prompt_router_ipv6_inbound <ipv6 of the CT> <tcp port> <udp port>
+#
+# Main commands/functions used:
+#   - msg_printf: Localized lines
+################################################################################
+prompt_router_ipv6_inbound() {
+  router_prompt_colors
+  echo
+  printf '%s' "${ROUTER_PROMPT_COLOR}"
+  echo "========================================"
+  echo "${MSG_ROUTER_TITLE}"
+  echo "----------------------------------------"
+  echo "${MSG_ROUTER_INTRO}"
+  echo
+  msg_printf ROUTER_IPV6_NB_LINE "$1" "$2" "TCP"
+  msg_printf ROUTER_IPV6_NB_LINE "$1" "$3" "UDP"
+  echo
+  echo "${MSG_ROUTER_IPV6_NB_REPLACE}"
   echo "========================================"
   printf '%s' "${ROUTER_PROMPT_RESET}"
 }

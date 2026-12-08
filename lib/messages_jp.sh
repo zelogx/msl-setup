@@ -36,14 +36,15 @@ MSG_UNINSTALL_PREREQ_ITEM1="  - vnetpjXXネットワークを使用している�
 MSG_UNINSTALL_PREREQ_ITEM2="  - それらのNICを別のブリッジ（例: vmbr0）に付け替える"
 MSG_UNINSTALL_WARNING="警告: 以下のMSLセットアップ設定がすべて削除されます:"
 MSG_UNINSTALL_ITEM1="  - セルフケアポータルおよびPool、ユーザーが削除されます"
-MSG_UNINSTALL_ITEM2="  - Pritunl VMが破棄されます"
+MSG_UNINSTALL_ITEM2="  - VPN サーバー（Pritunl VM / NetBird の CT）が破棄されます"
 MSG_UNINSTALL_ITEM3="  - SDN設定が初期状態に復元されます"
 MSG_UNINSTALL_ITEM4="  - すべてのネットワーク設定が元に戻されます"
 MSG_UNINSTALL_CONFIRM="アンインストールを実行してもよろしいですか？ [y/N]"
 MSG_UNINSTALL_CANCELLED="アンインストールがキャンセルされました。"
 MSG_UNINSTALL_STARTING="アンインストール処理を開始します..."
 MSG_UNINSTALL_STEP1="ステップ1: RBAC設定を削除しています..."
-MSG_UNINSTALL_STEP2="ステップ2: Pritunl VMを破棄しています..."
+MSG_UNINSTALL_STEP2="ステップ2: VPN サーバー（Pritunl VM / NetBird の CT）を破棄しています..."
+MSG_UNINSTALL_CERT_BACKUP_REMOVED="保存していた NetBird の証明書（nb_cert_backup/）を削除しました。"
 MSG_UNINSTALL_STEP3="ステップ3: クラスタ設定を復元しています..."
 MSG_UNINSTALL_STEP4="ステップ4: ネットワーク設定を復元しています..."
 MSG_UNINSTALL_STEP5="ステップ5: ネットワーク図（SVG とノードのメモ）を削除しています..."
@@ -70,11 +71,9 @@ MSG_INPUT_MAINLAN_GW="MainLAN ゲートウェイIPを入力してください"
 MSG_DETECTED_MAINLAN="検出されたMainLAN設定"
 MSG_CONFIRM_MAINLAN="この設定でよろしいですか？ [Y/n]"
 
-MSG_INPUT_PVE_IP="Proxmox VE IPアドレスを入力してください"
 MSG_DETECTED_PVE_IP="検出されたPVE IP"
 MSG_CONFIRM_PVE_IP="この設定でよろしいですか？ [Y/n]"
 
-MSG_INPUT_NUM_PJ="プロジェクト数 (NUM_PJ) を入力してください"
 MSG_NUM_PJ_NOTE="注意: 2の累乗 (2, 4, 8, 16) で指定してください"
 MSG_DEFAULT_NUM_PJ="デフォルト"
 MSG_INVALID_NUM_PJ="エラー: プロジェクト数は 2, 4, 8, 16 のいずれかである必要があります"
@@ -83,25 +82,15 @@ MSG_INPUT_VPNDMZ_CIDR="VPN DMZ ネットワーク (VPNDMZ_CIDR) を入力して�
 MSG_VPNDMZ_NOTE="注意: 最低 /30 のネットワークが必要です"
 MSG_SUGGEST_VPNDMZ="提案"
 
-MSG_INPUT_VPN_POOL="VPN クライアントプール (VPN_POOL) を入力してください"
 MSG_VPN_POOL_NOTE="注意: OpenVPN/WireGuard用に分割され、さらにプロジェクト数で分割されます"
 MSG_SUGGEST_VPN_POOL="提案"
-MSG_VPN_POOL_SPLIT="VPN Pool分割結果"
 
-MSG_INPUT_PJALL_CIDR="プロジェクトネットワーク全体 (PJALL_CIDR) を入力してください"
 MSG_PJALL_NOTE="注意: プロジェクト数に応じて各 /24 に分割されます"
 MSG_SUGGEST_PJALL="提案"
 MSG_PJALL_SPLIT="プロジェクトネットワーク分割結果"
 
-MSG_INPUT_PT_IG_IP="Pritunl MainLAN側IP (PT_IG_IP) を入力してください"
-MSG_PT_IG_NOTE="注意: ポートフォワードの転送先IPになります"
 MSG_SUGGEST_PT_IG="提案"
-MSG_CHECKING_ARP="ARPテーブルで使用状況を確認しています..."
-MSG_IP_IN_USE="警告: このIPアドレスは使用中の可能性があります"
-MSG_IP_AVAILABLE="このIPアドレスは使用可能です"
 
-MSG_INPUT_PT_EG_IP="Pritunl VPN DMZ側IP (PT_EG_IP) を入力してください"
-MSG_PT_EG_NOTE="注意: VPNクライアントから開発セグメントへの出口IPになります"
 MSG_SUGGEST_PT_EG="提案"
 
 MSG_INPUT_PORT_OVPN="(i-1) OpenVPN ポート範囲を入力してください"
@@ -111,18 +100,12 @@ MSG_SUGGEST_PORT_OVPN="提案 (OpenVPN)"
 MSG_SUGGEST_PORT_WG="提案 (WireGuard)"
 MSG_PORT_FORMAT="形式: 開始ポート-終了ポート (例: 11856-11863)"
 
-MSG_INPUT_DNS1="DNS サーバー 1 を入力してください"
-MSG_INPUT_DNS2="DNS サーバー 2 を入力してください"
 MSG_SUGGEST_DNS="提案"
 
 # Validation messages
-MSG_INVALID_IP="エラー: 無効なIPアドレスです"
-MSG_INVALID_CIDR="エラー: 無効なCIDR表記です"
-MSG_NOT_NETWORK_ADDR="エラー: CIDRはネットワークアドレスを指定してください (例: %s)"
 MSG_INVALID_PRIVATE_IP="エラー: プライベートIPアドレス範囲ではありません"
 MSG_INVALID_PORT_RANGE="エラー: 無効なポート範囲です"
 MSG_INSUFFICIENT_PORTS="エラー: ポート数が不足しています"
-MSG_NETWORK_CONFLICT="エラー: ネットワークアドレスが競合しています"
 
 # .env generation messages
 MSG_GENERATING_ENV=".env ファイルを生成しています..."
@@ -137,7 +120,6 @@ MSG_VIEW_SVG="ネットワーク図を確認してください"
 
 # Confirmation messages
 MSG_REVIEW_SETTINGS="設定内容を確認してください"
-MSG_CONFIRM_CONTINUE="この設定で続行しますか？ [Y/n]"
 MSG_USER_CANCELLED="ユーザーによりキャンセルされました"
 MSG_CONTINUING="続行します..."
 
@@ -165,9 +147,14 @@ MSG_VM_REMOVED="  削除完了。"
 MSG_ROUTER_STATIC_ROUTE_LINE=" - スタティックルート: 宛先 %s → ゲートウェイ %s"
 MSG_ROUTER_PF_OV_LINE=" - ポートフォワード (OpenVPN): %s-%s/UDP → %s"
 MSG_ROUTER_PF_WG_LINE=" - ポートフォワード (WireGuard): %s-%s/UDP → %s"
+MSG_ROUTER_PF_NB_LINE=" - ポートフォワード (NetBird): %s/%s → %s"
+MSG_ROUTER_NB_IPV6_LATER=" - IPv4 の着信が無い場合（DS-Lite）: NetBird の CT への IPv6 の着信許可は、02 の最後に案内します（CT のアドレスはそのときに決まります）"
+MSG_ROUTER_IPV6_NB_LINE=" - IPv6 の着信許可 (NetBird): 宛先 %s、%s/%s"
+MSG_ROUTER_IPV6_NB_REPLACE="02 を実行するたびに NetBird の CT を作り直し、IPv6 アドレスが変わります。前のアドレスへの許可は、この値に置き換えてください。"
 MSG_ROUTER_CLEANUP_TITLE="ルーター設定の削除"
 MSG_ROUTER_CLEANUP_INTRO="MSL Setup のネットワークを削除しました。ルーターに設定した以下の項目は不要になったので、削除してください:"
 MSG_ROUTER_CLEANUP_ROUTE_LINE=" - スタティックルート: 宛先 %s"
+MSG_ROUTER_CLEANUP_NB_IPV6_LINE=" - NetBird の CT への IPv6 の着信許可（DS-Lite で設定した場合）: %s/TCP と %s/UDP"
 
 # SVG generator messages
 MSG_SVG_NOTICE="今からこの環境を生成します。ご確認お願いします。"
@@ -175,13 +162,6 @@ MSG_SVG_URL_LABEL="ネットワーク図URL:"
 MSG_SVG_GUI_LABEL="または Proxmox GUI:"
 
 # Port range input
-MSG_PORT_RANGE_TITLE="(i) ポート範囲の入力"
-MSG_PORT_RANGE_HINT_OV="OpenVPNのポート範囲を入力（例: 11856-11863）。デフォルトは開始+NUM_PJ-1で計算。"
-MSG_PORT_RANGE_HINT_WG="WireGuardのポート範囲を入力（例: 15952-15959）。デフォルトは開始+NUM_PJ-1で計算。"
-MSG_PORT_RANGE_COUNT_ERR="ポート数がNUM_PJと一致しません（現在: %d, 期待: %d）。再入力してください。"
-MSG_PORT_RANGE_FORMAT_ERR="範囲の形式が不正です。例: 11856-11863"
-MSG_PORT_RANGE_PROMPT_OV="OpenVPNポート範囲"
-MSG_PORT_RANGE_PROMPT_WG="WireGuardポート範囲"
 
 # SVG diagram note messages
 MSG_SVG_NOTE_TITLE="Proxmox ノートへのネットワーク図追加"
@@ -194,43 +174,7 @@ MSG_SVG_NOTE_LOCATION="表示場所: Datacenter > %s > Summary > Notes"
 MSG_SVG_NOTE_CONFIRM="追加しますか?"
 
 # Additional UI messages
-MSG_AUTO_DETECTED_MAINLAN="自動検出されたMainLAN (vmbr0ネットワーク):"
-MSG_NETWORK="ネットワーク"
-MSG_GATEWAY="ゲートウェイ"
-MSG_ENTER_MAINLAN_CIDR="MainLAN CIDRを入力"
-MSG_ENTER_MAINLAN_GW="MainLAN ゲートウェイを入力"
-MSG_AUTO_DETECTED_PVE="自動検出されたProxmox VE IP (vmbr0):"
-MSG_IP_ADDRESS="IPアドレス"
-MSG_ENTER_PVE_IP="Proxmox VE IPを入力"
 MSG_PROPOSED_NUM_PJ="提案されたプロジェクト数"
-MSG_PROPOSED_VPNDMZ="提案されたVPN DMZネットワーク（最小 /30）:"
-MSG_VPN_POOL_SPLIT_DESC="VPNクライアントプールは以下のように分割されます："
-MSG_VPN_POOL_FIRST_HALF="  - 前半(/25): OpenVPNクライアント用"
-MSG_VPN_POOL_SECOND_HALF="  - 後半(/25): WireGuardクライアント用"
-MSG_VPN_POOL_FURTHER_SPLIT="  - 各プロトコルプールはさらに%d個のサブネット(/%d)に分割"
-MSG_VPN_POOL_MAX_CLIENTS="  - 各プロジェクトは最大%d人のVPNクライアントを持てます（プロトコル毎）"
-MSG_PROPOSED_VPN_POOL="提案されたVPNクライアントプール:"
-MSG_OVPN_POOL_PER_PJ="プロジェクト毎のOpenVPNプール："
-MSG_WG_POOL_PER_PJ="プロジェクト毎のWireGuardプール："
-MSG_ENTER_VPN_POOL="VPNクライアントプールのCIDRを入力"
-MSG_PJ_NETWORK_SPLIT_DESC="プロジェクトネットワークは以下のように分割されます："
-MSG_PJ_NETWORK_TOTAL="  - 全体ネットワーク: %s"
-MSG_PJ_NETWORK_COUNT="  - %d個のプロジェクトネットワークに分割（各/%d）"
-MSG_PJ_NETWORK_DEDICATED="  - 各プロジェクトは専用の/%dネットワークを持ちます"
-MSG_PROPOSED_PJ_NETWORK="提案されたプロジェクトネットワーク:"
-MSG_ENTER_PJ_NETWORK="プロジェクトネットワークのCIDRを入力"
-MSG_NETWORK_CONFIG_FOR="このネットワークでの設定:"
-MSG_TOTAL_NETWORK="全体ネットワーク"
-MSG_PJ_NETWORK_SPLIT="プロジェクトネットワーク分割:"
-MSG_PROPOSED_PT_IG="提案されたPritunl MainLAN側IP:"
-MSG_ENTER_PT_IG="Pritunl MainLAN側IPを入力"
-MSG_PROPOSED_PT_EG="提案されたPritunl VPN DMZ側IP:"
-MSG_ENTER_PT_EG="Pritunl VPN DMZ側IPを入力"
-MSG_PROPOSED_DNS1="提案されたDNSサーバー1:"
-MSG_ENTER_DNS1="DNSサーバー1を入力"
-MSG_PROPOSED_DNS2="提案されたDNSサーバー2（オプション）:"
-MSG_ENTER_DNS2="DNSサーバー2を入力（Enterでデフォルト、'skip'で省略）"
-MSG_SPLIT_RESULT_PREVIEW="分割結果のプレビュー:"
 MSG_ERROR_PREFIX_TOO_SMALL="エラー: /%dは%d個のサブネットに分割できません（結果が/%dになります）。より大きなネットワークが必要です。"
 
 # Error messages
@@ -255,29 +199,23 @@ MSG_PROCESSING="処理中..."
 MSG_CALCULATING="計算中..."
 
 # Input prompt messages
-MSG_INPUT_VPN_POOL="VPNクライアントプールの設定"
-MSG_OVERLAPS_WITH="と重複しています"
-MSG_NOT_PRIVATE_IP="プライベートIPではありません"
-MSG_NUM_PJ_DESC="プロジェクト数を入力してください（2, 4, 8, または 16）"
-MSG_NUM_PJ_PROMPT="プロジェクト数を入力"
-MSG_NUM_PJ_ERROR="無効な値です。2, 4, 8, または 16 を入力してください。"
-MSG_VPNDMZ_DESC="VPN DMZ ネットワークを入力してください（最小 /30）"
-MSG_VPNDMZ_PROMPT="VPN DMZ CIDR を入力"
-MSG_PREFIX_TOO_SMALL="プレフィックスが小さすぎます（最小 /30 が必要）"
-MSG_INPUT_VPNDMZ="VPN DMZ ネットワークの設定"
-MSG_INPUT_MAINLAN="MainLANの設定"
-MSG_INPUT_PVE_IP="Proxmox VE IPの設定"
-MSG_INPUT_NUM_PJ="プロジェクト数の設定"
-MSG_FINDING_ALTERNATIVE="競合が検出されました。代替ネットワークを検索しています..."
-MSG_SEARCHING="検索中"
-MSG_ALTERNATIVE_FOUND="代替ネットワークが見つかりました"
 
 # SDN (0102_setupNetwork.sh) console messages
 MSG_SDN_BACKUP_START="SDN・Firewall設定の初回バックアップを取得します..."
 MSG_SDN_RESTORE_EXISTING="既存のバックアップが見つかりました。SDN・Firewall設定をバックアップ状態にリストアします..."
 MSG_SDN_RESTORE_DONE="バックアップ状態へのリストアが完了しました"
 MSG_SDN_RESTORE_ONLY_DONE="SDN設定をバックアップ状態にリストアしました。"
-MSG_SDN_RESTORE_NO_BACKUP="SDN のバックアップがありません。MSL の FW ルールと GW フックのみ削除しました。"
+MSG_SDN_RESTORE_NO_BACKUP="SDN のバックアップがありません。MSL Setup のネットワーク設定は導入されていないため、削除するものはありません。"
+MSG_ENV_VERSION_OLD_ENV=".env は、以前の版の 00_configNetwork.sh で作ったものです（ENV_VERSION が %s ではありません）。この版の ./00_configNetwork.sh で作り直してください。"
+MSG_ENV_VERSION_OLD_INSTALL="MSL Setup は、このディレクトリから以前の版の MSL Setup で導入されています（SDN のバックアップ（sdn_backup/）の .env の形式が古い）。導入したときの版で ./99_uninstall.sh を実行してから、この版を導入し直してください。何も変更していません。"
+MSG_VPN_RECORD_INVALID="VPN サーバーの記録（%s）が壊れています。MSL Setup の VM / CT を確認して、ファイルを削除してください。"
+MSG_VPN_SERVER_OTHER_NODE="VPN サーバー（VMID %s）は、ノード %s にあり、このノード（%s）にはありません。何も変更していません。
+  このノードに戻してから、もう一度実行してください。Proxmox の画面の VM・CT > Migrate か、ノード %s で:
+    %s"
+MSG_VPN_TYPE_UNSUPPORTED="VPN_TYPE=%s は、この版ではまだ使えません。何も変更していません。"
+MSG_SDN_BACKUP_ENV_MISSING="SDN のバックアップ（sdn_backup/）に .env がありません。以前の版の MSL Setup で導入したか、バックアップが壊れています。導入したときの版で ./01_networkSetup.sh --restore（または ./99_uninstall.sh）を実行してから、この版を使ってください。"
+MSG_SDN_HOST_FW_OPTIONS_RESTORE_FAILED="[WARN] ノード %s のホストの Firewall オプションを、インストール前の値（%s）に戻せませんでした。必要であれば Proxmox の GUI で設定してください。"
+MSG_SDN_DC_FW_OPTIONS_RESTORE_FAILED="[WARN] データセンターの Firewall オプションを、インストール前の値（%s）に戻せませんでした。必要であれば Proxmox の GUI で設定してください。"
 
 MSG_SDN_APPLY_START="SDN設定を適用します..."
 MSG_SDN_IPSET_START="IPSet作成を開始します..."
@@ -440,3 +378,178 @@ MSG_SELFCARE_ERR_USER_EXISTS="エラー: ユーザー '%s' は既に存在しま
 MSG_SELFCARE_ERR_NO_STORAGE="エラー: プール割り当て用のストレージが利用できません。"
 MSG_SELFCARE_ERR_CMD_FAILED="エラー: コマンド実行失敗: %s"
 
+
+
+# 02_vpnSetup.sh --destroy
+MSG_VPN_DESTROY_NONE="02 が作った VPN サーバーの記録がありません。削除するものはありません。"
+MSG_VPN_DESTROY_LABEL_PRITUNL="Pritunl の VM"
+MSG_VPN_DESTROY_LABEL_NETBIRD="NetBird の CT"
+MSG_VPN_DESTROY_CONFIRM="%s（VMID %s）をディスクごと削除します。VPN の利用者は接続できなくなります。よろしいですか？ [y/N]:"
+MSG_VPN_DESTROY_CANCELLED="中止しました。何も変更していません。"
+MSG_VPN_DESTROY_DONE="%s（VMID %s）を削除しました。もう一度作るときは ./02_vpnSetup.sh を実行してください。"
+
+# ============================================================================
+# NetBird（02 の入力、0211_createNetBirdCT.sh）
+# ============================================================================
+MSG_NB_INPUT_TITLE="NetBird の設定"
+MSG_NB_DOMAIN_PROMPT="NetBird サーバーのドメイン名（例: myhome.duckdns.org、netbird.example.com）: "
+MSG_NB_DOMAIN_INVALID="ドメイン名が正しくありません: %s"
+MSG_NB_CUSTOM_DNS_INFO="独自ドメイン @DOMAIN@: DNS のサービスに次のレコードが要ります（DNS only。プロキシは不可）:
+  - IPv4 の着信を受ける（下の質問で y）: @DOMAIN@ と admin.@DOMAIN@ の A = ルーターの公開 IPv4。AAAA は置かない
+    - auto: MSL Setup が Cloudflare のトークンで A を作り、公開 IPv4 が変わったときも自動で直します。ご自分では変えないでください
+    - manual: 先にご自分で登録してください。MSL Setup は作らず、更新もしません。公開 IPv4 が変わったときは、ご自分で直してください
+  - DS-Lite（下の質問で n）: 2 つの名前の AAAA = 新しい CT の IPv6。A は置かない
+    - auto: MSL Setup が Cloudflare のトークンで AAAA を作り、CT の IPv6 が変わったときも自動で直します。ご自分では変えないでください
+    - manual: 02 が後でアドレスを表示し、登録されるまで待ちます。MSL Setup は更新しません。
+      VPN サーバーをセットアップし直すと CT の IPv6 が変わるので、そのときは表示されたアドレスで登録し直してください"
+MSG_NB_DOMAIN_APEX_WARN="注意: %s はドメイン全体のようです。NetBird 専用の名前（例: netbird.example.com）を使ってください。
+  管理者の端末では、この名前の下のすべての名前を NetBird（NetBird の DNS ゾーン）で解決します。"
+MSG_NB_CERT_MODE_INFO="ドメインの TLS の証明書:
+  auto  : Let's Encrypt で自動で取得・更新（ドメインが Cloudflare にあること。API トークンが必要）
+  manual: ご自分の証明書と鍵のファイル（更新はご自分で行う）"
+MSG_NB_CERT_MODE_PROMPT="証明書 [auto/manual]: "
+MSG_NB_CF_TOKEN_INFO="Cloudflare の API トークン: ダッシュボードの Settings > Account API tokens > Create token > テンプレート「Edit zone DNS」。
+  対象は Specified Domains で使うドメインだけ、権限は DNS Write だけ、有効期限は No expiration。
+  トークンは CT の中に保存し、DNS レコードと証明書の更新に使い続けます（PVE ホストには残りません）。
+  作り方: https://github.com/zelogx/msl-setup/wiki/NetBird-%E7%89%88%E3%81%AE%E6%BA%96%E5%82%99%3A-Cloudflare-API-%E3%83%88%E3%83%BC%E3%82%AF%E3%83%B3%E3%81%AE%E4%BD%9C%E3%82%8A%E6%96%B9"
+MSG_NB_CF_TOKEN_PROMPT="Cloudflare の API トークン（表示されません）: "
+MSG_NB_CF_TOKEN_INVALID="Cloudflare の API トークンが正しくありません（英数字と - _ の 30 文字以上）。"
+MSG_NB_CERT_FILE_PROMPT="このホスト上の証明書のファイル（PEM、中間証明書を含むもの。ドメインと admin.<ドメイン> の両方に有効なもの）: "
+MSG_NB_KEY_FILE_PROMPT="このホスト上の秘密鍵のファイル（PEM）: "
+MSG_NB_CERT_UNREADABLE="ファイルを読めません: %s"
+MSG_NB_CERT_NOT_PEM="PEM の証明書ではありません: %s"
+MSG_NB_KEY_NOT_PEM="PEM の秘密鍵ではありません（または暗号化されています）: %s"
+MSG_NB_KEY_MISMATCH="鍵 %s が証明書 %s と対応していません。"
+MSG_NB_CERT_NAME_MISSING="証明書が %s に有効ではありません: %s
+  1 枚の証明書で、ドメインと admin.<ドメイン> の両方に有効である必要があります（SAN に両方の名前、またはドメインと *.<ドメイン>）。"
+MSG_NB_CERT_EXPIRED="証明書 %s は期限が切れています（%s）。"
+MSG_NB_CERT_EXPIRES_SOON="注意: 証明書の期限が近づいています（%s）。早めに差し替えてください（手順はセットアップの後の CT の notes）。"
+MSG_NB_CERT_NO_CHAIN="注意: %s には証明書が 1 つしかありません。中間証明書を含むもの（証明書の後に中間証明書を続けたもの）を使ってください。
+  そうしないと、NetBird のアプリが証明書を検証できません。"
+MSG_NB_CERT_OK="証明書は OK です（期限 %s）。"
+MSG_NB_DUCKDNS_TOKEN_PROMPT="DuckDNS のトークン（表示されません）: "
+MSG_NB_DUCKDNS_TOKEN_INVALID="DuckDNS のトークンが正しくありません（duckdns.org に表示される 36 文字のトークンを入れてください）。"
+MSG_NB_IPV4_INBOUND_INFO="お使いのインターネット回線は、IPv4 で外からの着信を受けられますか？
+  No : DS-Lite（transix、v6 コネクト、クロスパス など）
+  Yes: PPPoE、固定 IP、MAP-E（v6 プラス、OCN バーチャルコネクト など）"
+MSG_NB_IPV4_INBOUND_PROMPT="IPv4 で着信を受けられますか？ [y/n]: "
+MSG_NB_EMAIL_PROMPT="NetBird の管理者（owner）のメールアドレス（ログインに使います）: "
+MSG_NB_EMAIL_INVALID="メールアドレスが正しくありません: %s"
+MSG_NB_INPUT_NO_TTY="%s が必要です。端末で実行するか、%s を設定してください。"
+MSG_NB_PREV_PRITUNL_DESTROY="前回の VPN サーバーは Pritunl VM（VMID %s）です。先に削除します..."
+MSG_NB_PREV_NETBIRD_DESTROY="前回の VPN サーバーは NetBird の CT（CTID %s）です。先に削除します..."
+MSG_NB_CT_TITLE="NetBird の CT の作成"
+MSG_NB_CT_PREV_FOUND="前回の NetBird の CT（CTID %s）を削除しています..."
+MSG_NB_CT_REMOVED="前回の NetBird の CT を削除しました。"
+MSG_NB_CT_NONE="削除する NetBird の CT はありません。"
+MSG_NB_CT_RECORD_OTHER="記録されている VPN サーバー（VMID %s）は %s のサーバーで、NetBird の CT ではありません。触りません。"
+MSG_NB_STORAGE_LABEL_TEMPLATE="CT のテンプレート（vztmpl）"
+MSG_NB_STORAGE_LABEL_DISK="CT のディスク（rootdir）"
+MSG_NB_STORAGE_MULTIPLE="%s に使えるストレージが複数あります:"
+MSG_NB_STORAGE_SELECT="ストレージを選んでください [1-%s]: "
+MSG_NB_STORAGE_INVALID="選択が正しくありません。"
+MSG_NB_STORAGE_NONE="'%s' を置ける有効なストレージがありません。"
+MSG_NB_TEMPLATE_CHECK="CT のテンプレート（Ubuntu 26.04）を確認しています..."
+MSG_NB_TEMPLATE_DOWNLOAD="CT のテンプレート %s を %s にダウンロードしています..."
+MSG_NB_TEMPLATE_READY="CT のテンプレート: %s"
+MSG_NB_CT_CREATE="NetBird の CT（CTID %s）を作成しています..."
+MSG_NB_CT_START="NetBird の CT を起動しています..."
+MSG_NB_CT_NETWORK_WAIT="CT のネットワークを待っています..."
+MSG_NB_CT_CONFIGURE="CT の中の経路と IP 転送を設定しています..."
+MSG_NB_CHECK_TITLE="CT からの到達を確認しています..."
+MSG_NB_CHECK_OK="  OK: %s"
+MSG_NB_CHECK_FAIL="  NG: %s"
+MSG_NB_CHECK_FAILED="到達の確認に失敗しました。CT（CTID %s）は調査のために起動したままにしています: pct enter %s"
+MSG_NB_IPV6_REQUIRED="CT の eth0 にグローバル IPv6 アドレスがありません。IPv4 で着信を受けられない回線（DS-Lite）では、NetBird には IPv6 でつなぐので、MainLAN で IPv6（ルーター広告）を有効にしてください。"
+MSG_NB_PORT_CHECK="インターネットからのルーターのポートフォワードを確認しています（probe サーバー）..."
+MSG_NB_PORT_CHECK_SKIP_DSLITE="ポートフォワードの確認を飛ばします（IPv4 の着信なし）。導入の後に、外から CT の IPv6 アドレスの %s/TCP と %s/UDP に届くことを確かめてください。"
+MSG_NB_PORT_CHECK_FAILED="外からの接続を確かめられませんでした（ポートフォワード %s → NetBird の CT）: %s
+ルーターのポートフォワード（%s → %s）の設定を確かめてから、./02_vpnSetup.sh を実行し直してください。
+ルーターの WAN 側のアドレスが 100.64.x.x（CGNAT）や 192.168.x.x など（ルーターの手前にさらにルーターがある場合）のときは、
+ポートフォワードを設定しても外から届きません。その場合は、02 の「IPv4 で着信を受けられますか？」に n と答えて、IPv6 の着信で導入し直してください。"
+MSG_NB_PORT_CHECK_UNAVAILABLE="警告: ポートフォワード %s を確認できませんでした（%s）。続けます。導入の後に外から確かめてください。"
+MSG_NB_CT_DONE="NetBird の CT を作成しました: CTID %s、MainLAN %s、vpndmzvn %s"
+MSG_NB_SRC_UNKNOWN="警告: probe の接続の送信元アドレスを記録できませんでした。導入の後に、CT の /var/log/nginx/netbird.access.log に、利用者の公開アドレスが残ることを確かめてください。"
+MSG_NB_SRC_PROBE_IN_LAN="  送信元アドレスは判定していません: probe サーバー %s が LAN の中にあります（%s。送信元 %s）。導入の後に外から接続し、/var/log/nginx/netbird.access.log に公開アドレスが残ることを確かめてください。"
+MSG_NB_SRC_ROUTER_GW="警告: ルーターが、ポートフォワードの送信元を自分の LAN 側のアドレス（%s）に書き換えています。
+  Nginx はこのアドレスにダッシュボードと API を開けないので、インターネットからは閉じたままですが、
+  Nginx と NetBird のログには利用者のアドレスが残りません。"
+MSG_NB_SRC_REWRITTEN="ポートフォワードの送信元が %s です。MainLAN のルーター（%s）ではないプライベートアドレスです。
+手前にあるルーター（プロバイダーのルーターなど）が送信元を書き換えています。Nginx はプライベートアドレスにダッシュボードと
+API を開けるので、このままではインターネットに公開されます。手前のルーターで送信元を書き換えない設定にしてから、
+./02_vpnSetup.sh を実行し直してください。"
+
+# NetBird の設定（0212_configureNetBird.sh）
+MSG_NB_CFG_TITLE="NetBird の設定"
+MSG_NB_CFG_PREPARE="CT を準備しています（パッケージ、トークンまたは証明書）..."
+MSG_NB_CFG_PUBLIC_IP="公開 IPv4: %s（%s が判定）"
+MSG_NB_CFG_PUBLIC_IP_NOT_GLOBAL="%s が判定した公開 IPv4（%s）は、公開アドレスではありません。
+CT のネットワークを確かめてから、./02_vpnSetup.sh を実行し直してください。"
+MSG_NB_CFG_DUCKDNS="DuckDNS にドメインを登録しています..."
+MSG_NB_CFG_DNS_CHECK="ドメインの DNS を確認しています（最大 2 分）..."
+MSG_NB_CFG_CERTBOT="certbot を準備しています（保存した証明書が使えないときは、証明書の発行を dry run で確かめます。Let's Encrypt のステージング、1〜2 分）..."
+MSG_NB_CFG_STEP_FAILED="NetBird の CT で、ステップ '%s' が失敗しました（CTID %s）。上の出力を確認してください。"
+MSG_NB_CFG_DOCKER="CT に Docker を入れています..."
+MSG_NB_CFG_SERVER="NetBird のサーバーを準備しています（getting-started.sh。イメージの取得で数分かかります）..."
+MSG_NB_CFG_API="NetBird を初期化しています（owner、グループ、ネットワーク、ポリシー）..."
+MSG_NB_CFG_CERT="証明書を用意しています（保存した証明書の期限が十分なら再利用、なければ Let's Encrypt から取得。1〜2 分）..."
+MSG_NB_CFG_DNS_CHECK_CUSTOM="%s と admin.%s の DNS のレコードを、ネームサーバーで確認しています..."
+MSG_NB_CFG_DNS_AAAA_WAIT="今、DNS のサービスで %s と admin.%s の AAAA を %s にしてください（DNS only）。
+ネームサーバーがこのアドレスを返すまで、02 は最大 10 分待ちます..."
+MSG_NB_CFG_CF_A="Cloudflare の %s と admin.%s の A を、公開 IPv4 にしています..."
+MSG_NB_CFG_CF_AAAA="Cloudflare の %s と admin.%s の AAAA を、CT の IPv6（%s）にしています..."
+MSG_NB_CFG_CERT_MANUAL="ご自分の証明書を CT に入れています..."
+MSG_NB_CFG_CERT_SAVED="次の実行のために証明書を保存しました: %s"
+MSG_NB_CFG_CERT_REUSED="保存していた %s の証明書を再利用しました（新しい証明書は取得していません）。"
+MSG_NB_CFG_NGINX="Nginx を設定しています..."
+MSG_NB_CFG_DASHBOARD_FAILED="このホストから %s（%s 経由）のダッシュボードに接続できません（HTTP %s）。
+CT の Nginx を確認してください: pct enter <CTID> の後、systemctl status nginx と nginx -t。"
+MSG_NB_CFG_ROUTING_PEER="ルーティングピア（CT の中の NetBird のクライアント）を登録しています..."
+MSG_NB_CFG_ADMIN_USER="CT の SSH のログイン（ユーザー msladmin）を設定しています..."
+MSG_NB_CFG_CHECKS="NetBird の設定を確認しています..."
+MSG_NB_CFG_NOTES="構成、初期のクレデンシャル（NetBird の owner、SSH）、更新の手順を CT %s の notes に書きました。"
+MSG_NB_CFG_DONE="%s の NetBird のサーバーの準備ができました。"
+# CT の notes の部品（lib/netbird_ct_notes_jp.md）。@NAME@ は 0212 が置き換える
+MSG_NB_NOTES_DNS_DUCKDNS='  - DuckDNS。msl-duckdns-update.timer で更新します。'
+MSG_NB_NOTES_DNS_CUSTOM_A='  - ご自分の DNS: @NB_DOMAIN@ と admin.@NB_DOMAIN@ の A レコード = 公開 IPv4、DNS only（プロキシなし）。
+  - AAAA レコードは置かないでください（02 で CT を作り直すと IPv6 が変わります）。'
+MSG_NB_NOTES_DNS_CF_A='  - Cloudflare: @NB_DOMAIN@ と admin.@NB_DOMAIN@ の A レコード = 公開 IPv4。msl-cloudflare-dns.timer が 5 分ごとに維持します。AAAA レコードは置きません。'
+MSG_NB_NOTES_DNS_CF_AAAA='  - Cloudflare: @NB_DOMAIN@ と admin.@NB_DOMAIN@ の AAAA レコード = @V6@（この CT）。msl-cloudflare-dns.timer が維持します。A レコードは置きません。'
+MSG_NB_NOTES_DNS_MANUAL_AAAA='  - ご自分の DNS: @NB_DOMAIN@ と admin.@NB_DOMAIN@ の AAAA レコード = @V6@（この CT）、DNS only。
+  - 02 で CT を作り直すと IPv6 が変わるので、そのときは更新してください。'
+MSG_NB_NOTES_DNS_ROUTER_V6='  - ルーター: @V6@ の TCP @NB_TCP_PORT@ と UDP @NB_UDP_PORT@ への IPv6 の着信を許可してください（前の CT のルールは置き換えます）。'
+MSG_NB_NOTES_IPV4_YES='可'
+MSG_NB_NOTES_IPV4_NO='不可（DS-Lite。IPv6 で着信）'
+MSG_NB_NOTES_CERT_DUCKDNS='- certbot（venv）
+  - `sudo /opt/msl-certbot/bin/pip install -U certbot certbot-dns-duckdns`
+  - 証明書（両方のホスト名）は msl-certbot-renew.timer が自動更新します。'
+MSG_NB_NOTES_CERT_CLOUDFLARE='- certbot（venv）
+  - `sudo /opt/msl-certbot/bin/pip install -U certbot certbot-dns-cloudflare`
+  - 証明書（両方のホスト名）は msl-certbot-renew.timer が自動更新します（Cloudflare の DNS-01。トークンを有効なままにしてください）。'
+MSG_NB_NOTES_CERT_MANUAL='- 証明書（manual）
+  - **期限: @CERT_END@。** それまでに差し替えてください。
+  - Proxmox のホストで（@NB_DOMAIN@ と admin.@NB_DOMAIN@ の両方に有効な 1 枚の証明書）:
+    - `pct push @CTID@ <fullchain> /etc/msl-netbird/tls/@NB_DOMAIN@/fullchain.pem --perms 0644`
+    - `pct push @CTID@ <key> /etc/msl-netbird/tls/@NB_DOMAIN@/privkey.pem --perms 0600`
+  - その後 CT で: `sudo nginx -t && sudo systemctl reload nginx && sudo msl-netbird-check`'
+MSG_NB_NOTES_CONF_DUCKDNS='DuckDNS のトークン'
+MSG_NB_NOTES_CONF_CLOUDFLARE='Cloudflare のトークン（証明書の更新に使用）'
+MSG_NB_NOTES_CONF_MANUAL='tls/ の証明書'
+MSG_NB_NOTES_TOO_LONG="CT %s の notes が %s 文字で、Proxmox の上限 %s を超えます。設定は完了していますが、notes は書いていません。初期のパスワードは CT の /etc/msl-netbird/*.password に残しています。"
+MSG_NB_DONE="NetBird のセットアップが完了しました。
+
+  ダッシュボード（管理者）: https://admin.%s:%s/
+    - インターネット側から開くとき: MSL admins のアカウントで NetBird アプリを接続してから開いてください
+    - LAN の中から開くとき: 下の注意を参照してください（ほかの場所からは案内のページが出ます）
+    - 初めてログインすると「Get started with NetBird」の画面が出ます。画面の下の「Skip to Dashboard」を選んでください
+  owner・SSH・更新の手順:   CT %s の notes（Proxmox の画面: CT %s > 概要 > メモ）
+  人: ダッシュボードの Users > Invite User で招待します（グループ MSL tenant-XX-users）。招待のリンクは外からも開けます。
+      利用者がログインすると、ダッシュボードに NetBird アプリの入れ方と設定（管理 URL）が出ます。
+  人の端末は本人のアカウントでつなぎます。セットアップキーは、誰もログインできない機械（サーバーなど）にだけ使います。notes を参照。
+  ダッシュボードの DNS の設定の \"Disable DNS management\" に MSL admins を入れないでください。
+  インターネット側から管理者のダッシュボードを開けなくなります（admin.<ドメイン> は NetBird の DNS で CT に解決しています）。"
+MSG_NB_DONE_LAN="注意: 家庭用のルーターの多くは、LAN の中から公開 IPv4 に折り返しません（ヘアピン NAT なし）。
+  LAN の中の端末から IPv4 でダッシュボードを開くときは、次のようにしてください:
+  - LAN 向けの DNS サーバーがある場合: %s と admin.%s -> %s を登録する
+  - ない場合: 端末の hosts ファイルに「%s %s admin.%s」を書く"
+MSG_NB_DONE_MANUAL_CERT="ご自分の証明書の期限は %s です。それまでに差し替えてください。手順は CT %s の notes にあります。"

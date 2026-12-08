@@ -101,11 +101,11 @@ log_info ""
 
 # Verify Phase 2 completion
 log_info "Verifying Phase 2 completion..."
-if [ ! -f .last_created_vmid ]; then
-    die "Phase 2 not completed. No VM found. Please run ./02_vpnSetup.sh first."
+if ! vpn_record_read || [ "$VPN_RECORD_TYPE" != "pritunl" ]; then
+    die "Phase 2 not completed. No Pritunl VM found. Please run ./02_vpnSetup.sh first."
 fi
 
-VMID=$(cat .last_created_vmid)
+VMID="$VPN_RECORD_VMID"
 log_info "Found Pritunl VM: VMID ${VMID}"
 
 # Verify VM is running

@@ -12,6 +12,7 @@
 #   - pvecm status: Detect cluster membership and enumerate nodes
 #   - mslcm enable-cluster: Enable HA cluster backend on initial node
 #   - mslcm add-node: Register additional cluster members
+#   - install_gw_hook_local: Install user hook template (msl-gw-hook.local.sh)
 #
 # Dependencies:
 #   - bash 4.0+
@@ -24,6 +25,8 @@
 # Notes:
 #   - This script is intended to run on the initial cluster node.
 #   - If this node is not in a cluster, script exits successfully.
+#   - --restore keeps the user hook /etc/pve/mslsetup/msl-gw-hook.local.sh
+#     and removes everything else in /etc/pve/mslsetup.
 ################################################################################
 
 set -euo pipefail
@@ -38,6 +41,9 @@ CLUSTER_ENV_PATH="${STATE_DIR}/cluster.env"
 SHARED_ENV_PATH="${STATE_DIR}/.env"
 LOCAL_ENV_PATH="${SCRIPT_DIR}/.env"
 MSLCM_INSTALL_PATH="/usr/local/bin/mslcm"
+GW_HOOK_LOCAL_PATH="${STATE_DIR}/msl-gw-hook.local.sh"
+GW_HOOK_EXAMPLE_PATH="${STATE_DIR}/msl-gw-hook.local.sh.example"
+GW_HOOK_TEMPLATE_PATH="${SCRIPT_DIR}/lib/msl-gw-hook.local.sh.example"
 
 NOT_CLUSTER_MSG="Error: Corosync config '/etc/pve/corosync.conf' does not exist - is this node part of a cluster?"
 
@@ -144,6 +150,20 @@ msg() {
         en:STATE_DIR_REMOVED) printf '%s' 'Removed state directory: %s' ;;
         jp:STATE_DIR_REMOVE_FAILED) printf '%s' '状態ディレクトリの削除に失敗しました: %s' ;;
         en:STATE_DIR_REMOVE_FAILED) printf '%s' 'Failed to remove state directory: %s' ;;
+        jp:GW_HOOK_EXAMPLE_INSTALLED) printf '%s' 'ユーザーフックのひな形を配置しました: %s' ;;
+        en:GW_HOOK_EXAMPLE_INSTALLED) printf '%s' 'Installed user hook template: %s' ;;
+        jp:GW_HOOK_LOCAL_INSTALLED) printf '%s' 'ユーザーフックを配置しました (ひな形のまま): %s' ;;
+        en:GW_HOOK_LOCAL_INSTALLED) printf '%s' 'Installed user hook (template as is): %s' ;;
+        jp:GW_HOOK_LOCAL_EXISTS) printf '%s' '既存のユーザーフックは変更しません: %s' ;;
+        en:GW_HOOK_LOCAL_EXISTS) printf '%s' 'Keeping existing user hook unchanged: %s' ;;
+        jp:GW_HOOK_INSTALL_FAILED) printf '%s' 'ユーザーフックの配置に失敗しました: %s -> %s' ;;
+        en:GW_HOOK_INSTALL_FAILED) printf '%s' 'Failed to install user hook: %s -> %s' ;;
+        jp:GW_HOOK_TEMPLATE_NOT_FOUND) printf '%s' 'ユーザーフックのひな形が見つかりません: %s' ;;
+        en:GW_HOOK_TEMPLATE_NOT_FOUND) printf '%s' 'User hook template not found: %s' ;;
+        jp:GW_HOOK_LOCAL_KEPT) printf '%s' '利用者のフックは削除せずに残しました: %s（MSL Setup をアンインストールした状態では呼ばれません。不要なら手動で削除してください）' ;;
+        en:GW_HOOK_LOCAL_KEPT) printf '%s' 'Kept the user hook: %s (it is not called while MSL Setup is uninstalled; delete it manually if not needed)' ;;
+        jp:STATE_FILE_REMOVE_FAILED) printf '%s' '状態ファイルの削除に失敗しました: %s' ;;
+        en:STATE_FILE_REMOVE_FAILED) printf '%s' 'Failed to remove state file: %s' ;;
         jp:DETECTING_CLUSTER) printf '%s' 'Proxmox クラスタ状態を検出中...' ;;
         en:DETECTING_CLUSTER) printf '%s' 'Detecting Proxmox cluster state...' ;;
         jp:CLUSTER_NOT_READY_SKIP) printf '%s' 'クラスタメンバーが未検出のため、クラスタセットアップをスキップして正常終了します。' ;;
@@ -290,13 +310,55 @@ install_mslcm_to_usr_local_bin() {
 }
 
 ################################################################################
-# Function: cleanup_restore_artifacts
-# Description: Remove restore-only artifacts at the end of restore flow.
+# Function: install_gw_hook_local
+# Description: Install the user hook template. The .example is always
+#              overwritten; msl-gw-hook.local.sh is created only when missing
+#              and is never overwritten.
 #
 # Main commands/functions used:
-#   - rm: Remove installed mslcm binary, local .env, and state directory
+#   - cp: Copy template (pmxcfs does not support chmod; hook is run via bash)
+################################################################################
+install_gw_hook_local() {
+    if [[ ! -f "${GW_HOOK_TEMPLATE_PATH}" ]]; then
+        log_error "$(printf "$(msg GW_HOOK_TEMPLATE_NOT_FOUND)" "${GW_HOOK_TEMPLATE_PATH}")"
+        exit 1
+    fi
+
+    mkdir -p "${STATE_DIR}"
+    if cp -f "${GW_HOOK_TEMPLATE_PATH}" "${GW_HOOK_EXAMPLE_PATH}"; then
+        log_info "$(printf "$(msg GW_HOOK_EXAMPLE_INSTALLED)" "${GW_HOOK_EXAMPLE_PATH}")"
+    else
+        log_error "$(printf "$(msg GW_HOOK_INSTALL_FAILED)" "${GW_HOOK_TEMPLATE_PATH}" "${GW_HOOK_EXAMPLE_PATH}")"
+        exit 1
+    fi
+
+    if [[ -e "${GW_HOOK_LOCAL_PATH}" ]]; then
+        log_info "$(printf "$(msg GW_HOOK_LOCAL_EXISTS)" "${GW_HOOK_LOCAL_PATH}")"
+        return 0
+    fi
+
+    if cp "${GW_HOOK_TEMPLATE_PATH}" "${GW_HOOK_LOCAL_PATH}"; then
+        log_info "$(printf "$(msg GW_HOOK_LOCAL_INSTALLED)" "${GW_HOOK_LOCAL_PATH}")"
+    else
+        log_error "$(printf "$(msg GW_HOOK_INSTALL_FAILED)" "${GW_HOOK_TEMPLATE_PATH}" "${GW_HOOK_LOCAL_PATH}")"
+        exit 1
+    fi
+}
+
+################################################################################
+# Function: cleanup_restore_artifacts
+# Description: Remove restore-only artifacts at the end of restore flow.
+#              The user hook (msl-gw-hook.local.sh) is kept; everything else in
+#              the state directory is removed, and the directory is removed
+#              only when it becomes empty.
+#
+# Main commands/functions used:
+#   - rm: Remove installed mslcm binary and state files
+#   - rmdir: Remove the state directory when empty
 ################################################################################
 cleanup_restore_artifacts() {
+    local entry
+
     if [[ -e "${MSLCM_INSTALL_PATH}" ]]; then
         if rm -f "${MSLCM_INSTALL_PATH}"; then
             log_info "$(printf "$(msg MSLCM_REMOVED)" "${MSLCM_INSTALL_PATH}")"
@@ -306,13 +368,29 @@ cleanup_restore_artifacts() {
         fi
     fi
 
-    if [[ -e "${STATE_DIR}" ]]; then
-        if rm -rf "${STATE_DIR}"; then
-            log_info "$(printf "$(msg STATE_DIR_REMOVED)" "${STATE_DIR}")"
-        else
-            log_error "$(printf "$(msg STATE_DIR_REMOVE_FAILED)" "${STATE_DIR}")"
+    [[ -d "${STATE_DIR}" ]] || return 0
+
+    shopt -s dotglob nullglob
+    for entry in "${STATE_DIR}"/*; do
+        [[ "$entry" == "${GW_HOOK_LOCAL_PATH}" ]] && continue
+        if ! rm -rf "$entry"; then
+            shopt -u dotglob nullglob
+            log_error "$(printf "$(msg STATE_FILE_REMOVE_FAILED)" "$entry")"
             exit 1
         fi
+    done
+    shopt -u dotglob nullglob
+
+    if [[ -e "${GW_HOOK_LOCAL_PATH}" ]]; then
+        log_info "$(printf "$(msg GW_HOOK_LOCAL_KEPT)" "${GW_HOOK_LOCAL_PATH}")"
+        return 0
+    fi
+
+    if rmdir "${STATE_DIR}"; then
+        log_info "$(printf "$(msg STATE_DIR_REMOVED)" "${STATE_DIR}")"
+    else
+        log_error "$(printf "$(msg STATE_DIR_REMOVE_FAILED)" "${STATE_DIR}")"
+        exit 1
     fi
 }
 
@@ -418,6 +496,7 @@ main() {
     # Skip mslcm/env installation during restore (will be cleaned up at end)
     if [[ "$RESTORE_MODE" != "true" ]]; then
         install_mslcm_to_usr_local_bin
+        install_gw_hook_local
     fi
 
     log_info "$(msg DETECTING_CLUSTER)"

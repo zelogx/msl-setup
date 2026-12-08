@@ -12,6 +12,8 @@
 #   - qm: Proxmox VM management
 #   - wget: Download cloud-init images
 #   - ssh/scp: Remote access and file transfer
+#   - vpn_server_macs / neigh_remove_by_macs (lib/common.sh): remove the ARP
+#     entries of a destroyed VM (REVIEW_NOTES F-40)
 #
 # Dependencies:
 #   - lib/common.sh: Common utility functions
@@ -122,104 +124,15 @@ source "${PRITUNL_INSTALLER_DIR}/profile.sh"
 # VM Configuration
 readonly VM_NAME="pritunl-msl"
 readonly VMID_START=100
-readonly VMID_RECORD_FILE="${SCRIPT_DIR}/.last_created_vmid"
 
 # Validation Script
 readonly VALIDATE_SCRIPT="${SCRIPT_DIR}/lib/pritunl_build_helper.py"
-
-# Fixed ICMP firewall rule comments (independent from .env)
-readonly ICMP_RULE_COMMENT1_FIXED="MSLSetup ICMP Prtn VPNDMZ GW"
-readonly ICMP_RULE_COMMENT2_FIXED="MSLSetup ICMP Prtn DEVPJS"
-readonly ICMP_RULE_COMMENT3_FIXED="MSLSetup ICMP Prtn MAINLAN ANY"
 
 # ============================================================================
 # Logging Setup
 # ============================================================================
 
 setup_logging "0201_createPritunlVM"
-
-################################################################################
-# Function: find_rule_pos_by_comment
-# Description: Find the datacenter firewall rule position by its comment.
-#
-# Main commands/functions used:
-#   - pvesh: Query datacenter firewall rules
-#   - jq: JSON filtering
-################################################################################
-find_rule_pos_by_comment() {
-    local comment="$1"
-    pvesh get "/cluster/firewall/rules" --output-format json 2>/dev/null \
-        | jq -r --arg c "$comment" '.[] | select(.comment == $c) | .pos' \
-        | head -n 1
-}
-
-################################################################################
-# Function: enable_icmp_rule_by_comment
-# Description: Enable a datacenter firewall ICMP rule by comment (no-op if missing)
-#
-# Main commands/functions used:
-#   - pvesh set: Toggle rule enable flag
-################################################################################
-enable_icmp_rule_by_comment() {
-    local comment="$1"
-    local desc="$2"
-
-    if [[ -z "$comment" ]]; then
-        log_warn "ICMP rule comment missing for ${desc}; skipping enable"
-        printf "$MSG_ICMP_ENABLE_SKIP\n" "${desc:-unknown}"
-        return 0
-    fi
-
-    local rule_id
-    rule_id=$(find_rule_pos_by_comment "$comment")
-    if [[ -z "$rule_id" ]]; then
-        log_warn "ICMP rule not found for comment ${comment}; skipping enable"
-        printf "$MSG_ICMP_ENABLE_SKIP\n" "$comment"
-        return 0
-    fi
-
-    if pvesh set "/cluster/firewall/rules/${rule_id}" -enable 1 2>&1; then
-        log_info "Enabled ICMP rule comment=${comment} (pos=${rule_id}) (${desc})"
-        printf "$MSG_ICMP_ENABLE_OK\n" "$rule_id"
-    else
-        log_warn "Failed to enable ICMP rule comment=${comment} (pos=${rule_id}) (${desc})"
-        printf "$MSG_ICMP_ENABLE_FAIL\n" "$rule_id"
-    fi
-}
-
-################################################################################
-# Function: disable_icmp_rule_by_comment
-# Description: Disable a datacenter firewall ICMP rule by comment (no-op if missing)
-#
-# Main commands/functions used:
-#   - pvesh set: Toggle rule enable flag
-################################################################################
-disable_icmp_rule_by_comment() {
-    local comment="$1"
-    local desc="$2"
-
-    if [[ -z "$comment" ]]; then
-        log_warn "ICMP rule comment missing for ${desc}; skipping disable"
-        printf "$MSG_ICMP_DISABLE_SKIP\n" "${desc:-unknown}"
-        return 0
-    fi
-
-    local rule_id
-    rule_id=$(find_rule_pos_by_comment "$comment")
-    if [[ -z "$rule_id" ]]; then
-        log_warn "ICMP rule not found for comment ${comment}; skipping disable"
-        printf "$MSG_ICMP_DISABLE_SKIP\n" "$comment"
-        return 0
-    fi
-
-    if pvesh set "/cluster/firewall/rules/${rule_id}" -enable 0 2>&1; then
-        log_info "Disabled ICMP rule comment=${comment} (pos=${rule_id}) (${desc})"
-        printf "$MSG_ICMP_DISABLE_OK\n" "$rule_id"
-    else
-        log_warn "Failed to disable ICMP rule comment=${comment} (pos=${rule_id}) (${desc})"
-        printf "$MSG_ICMP_DISABLE_FAIL\n" "$rule_id"
-    fi
-}
 
 # ============================================================================
 # Main Execution
@@ -234,45 +147,67 @@ echo "$MSG_WELCOME"
 echo ""
 printf "$MSG_PHASE 2: Pritunl VM Deployment\\n"
 
-# Load environment configuration
-if [ ! -f ".env" ]; then
-    echo "$MSG_SDN_ENV_MISSING"
-    die ".env file not found. Please run Phase 1 first."
-fi
-
-log_info "Loading .env configuration..."
-source .env
-
-# Validate required variables
-log_info "Validating environment variables..."
-required_vars=(
-    "PT_IG_IP"
-    "PT_EG_IP"
-    "ML_CIDR"
-    "ML_GW"
-    "VPNDMZ_CIDR"
-    "VPNDMZ_GW"
-    "DNS_IP1"
-)
-
-for var in "${required_vars[@]}"; do
-    if [ -z "${!var:-}" ]; then
-        die "Required variable $var is not set in .env"
+# Load environment configuration.
+# --destroy decides by the VMID record, not by .env: it uses the .env saved at
+# install (sdn_backup/.env, only for the known_hosts cleanup) if it exists and
+# does not require it (e.g. after 01 --restore, which deletes the backup).
+if [ "$DESTROY_ONLY" = true ]; then
+    if [ -f "$MSL_SDN_BACKUP_ENV" ]; then
+        log_info "Loading ${MSL_SDN_BACKUP_ENV} (destroy-only)..."
+        source "$MSL_SDN_BACKUP_ENV"
+    else
+        log_info "No ${MSL_SDN_BACKUP_ENV}; destroying without .env values (destroy-only)"
     fi
-    log_info "  $var = ${!var}"
-done
+else
+    if [ ! -f ".env" ]; then
+        echo "$MSG_SDN_ENV_MISSING"
+        die ".env file not found. Please run Phase 1 first."
+    fi
+
+    log_info "Loading .env configuration..."
+    source .env
+
+    # Validate required variables
+    log_info "Validating environment variables..."
+    required_vars=(
+        "PT_IG_IP"
+        "PT_EG_IP"
+        "ML_CIDR"
+        "ML_GW"
+        "VPNDMZ_CIDR"
+        "VPNDMZ_GW"
+        "DNS_IP1"
+    )
+
+    for var in "${required_vars[@]}"; do
+        if [ -z "${!var:-}" ]; then
+            die "Required variable $var is not set in .env"
+        fi
+        log_info "  $var = ${!var}"
+    done
+fi
 
 # Check prerequisites
 log_info "Checking prerequisites..."
 
-# Check if there's a previously created VM by this script
-if [ -f "$VMID_RECORD_FILE" ]; then
-    PREVIOUS_VMID=$(cat "$VMID_RECORD_FILE")
+# Check if there's a previously created VM by this script (the record of 02:
+# lib/common.sh vpn_record_read). A VPN server of another type is not touched.
+if vpn_record_read; then
+    if [ "$VPN_RECORD_TYPE" != "pritunl" ]; then
+        log_error "Recorded VPN server VMID=${VPN_RECORD_VMID} is of type ${VPN_RECORD_TYPE}, not pritunl; not touching it"
+        echo "[ERROR] $(msg_printf VPN_TYPE_UNSUPPORTED "$VPN_RECORD_TYPE")" >&2
+        exit 1
+    fi
+    PREVIOUS_VMID="$VPN_RECORD_VMID"
+    # qm sees this node only: a VM on another node is not "gone" (F-37)
+    vpn_server_require_local "$PREVIOUS_VMID" pritunl
     if qm status "$PREVIOUS_VMID" >/dev/null 2>&1; then
         echo ""
         msg_printf PREV_VM_FOUND "$PREVIOUS_VMID"
         msg_printf PREV_VM_AUTOREMOVE
         log_info "Found previously created VM (VMID: $PREVIOUS_VMID) by this script"
+        # Read before the VM (and its configuration) is gone (REVIEW_NOTES F-40)
+        mapfile -t prev_vm_macs < <(vpn_server_macs "$PREVIOUS_VMID" pritunl)
         
         # Stop VM if running
         vm_status=$(qm status "$PREVIOUS_VMID" 2>&1 | awk '{print $2}')
@@ -289,9 +224,11 @@ if [ -f "$VMID_RECORD_FILE" ]; then
         log_info "Previous VM (VMID: $PREVIOUS_VMID) has been purged"
         # The cicustom user-data snippet is not removed by qm destroy
         rm -f "/var/lib/vz/snippets/pritunl-vm-${PREVIOUS_VMID}-userdata.yml"
+        # Stale ARP entries of the VM stay while the table is small (F-40)
+        neigh_remove_by_macs "${prev_vm_macs[@]}"
         
         # Clean up known_hosts
-        if [ -n "$PT_IG_IP" ]; then
+        if [ -n "${PT_IG_IP:-}" ]; then
             ssh-keygen -f "$HOME/.ssh/known_hosts" -R "$PT_IG_IP" &>/dev/null || true
         fi
         
@@ -299,7 +236,7 @@ if [ -f "$VMID_RECORD_FILE" ]; then
         
         # If --destroy mode, exit here
         if [ "$DESTROY_ONLY" = true ]; then
-            rm -f "$VMID_RECORD_FILE"
+            vpn_record_remove
             log_info "Destroy-only mode: VM removal completed. Exiting."
             echo ""
             echo "VM removal completed. Exiting."
@@ -312,13 +249,13 @@ if [ -f "$VMID_RECORD_FILE" ]; then
             echo ""
             echo "No existing VM found (VMID: $PREVIOUS_VMID not found in Proxmox)."
             log_info "Destroy-only mode: No VM to destroy. Exiting."
-            rm -f "$VMID_RECORD_FILE"
+            vpn_record_remove
             exit 0
         fi
     fi
     # Remove record file as we'll create a new one (only in non-destroy mode)
     if [ "$DESTROY_ONLY" = false ]; then
-        rm -f "$VMID_RECORD_FILE"
+        vpn_record_remove
     fi
 else
     # No record file exists
@@ -390,8 +327,7 @@ log_info "Step 5: Creating Pritunl VM..."
 create_pritunl_vm "$VMID" "$VM_NAME" "$IMAGE_CACHE_PATH" "$SSH_PUBKEY_FILE"
 
 # Record the created VMID for next run
-echo "$VMID" > "$VMID_RECORD_FILE"
-log_info "Recorded VMID $VMID to $VMID_RECORD_FILE for next run cleanup"
+vpn_record_write pritunl "$VMID"
 
 # Step 6: Start VM
 log_info "Step 6: Starting VM..."

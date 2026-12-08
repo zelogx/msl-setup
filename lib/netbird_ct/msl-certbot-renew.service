@@ -1,0 +1,8 @@
+[Unit]
+Description=MSL Setup: renew the certificate of NetBird (certbot in /opt/msl-certbot)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/msl-certbot/bin/certbot renew --quiet --non-interactive

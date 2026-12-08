@@ -82,6 +82,13 @@ done
 source "$SCRIPT_DIR/lib/messages_${LANG_ARG}.sh"
 source "$SCRIPT_DIR/lib/router_prompt.sh"
 
+# Refuse an install or a .env of an older version before anything is changed
+# (0103 --restore below runs before 0102, so 0102's own check is too late)
+msl_require_current_install
+if [[ "$RESTORE_ONLY" != true ]]; then
+    msl_require_env_version .env
+fi
+
 load_phase_uuid_or_exit "$LANG_ARG"
 post_phase_probe_token "$LANG_ARG" "01_start"
 
@@ -98,6 +105,9 @@ fi
 cluster_restore_cmd=(./0103_clusterSetup.sh "$LANG_ARG" --restore)
 
 if [[ "$RESTORE_ONLY" == true ]]; then
+    # Values for the router guidance, read before 0102 --restore deletes the backup
+    router_prompt_save_cleanup_values "$MSL_SDN_BACKUP_ENV"
+
     ################################################################################
     # Phase 1.1: Cluster Setup Restore (Restore first - reverse order)
     ################################################################################

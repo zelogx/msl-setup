@@ -36,14 +36,15 @@ MSG_UNINSTALL_PREREQ_ITEM1="  - Delete all VMs/CTs using vnetpjXX networks, OR"
 MSG_UNINSTALL_PREREQ_ITEM2="  - Change their NICs to a different bridge (e.g., vmbr0)"
 MSG_UNINSTALL_WARNING="WARNING: This will remove all MSL setup configurations:"
 MSG_UNINSTALL_ITEM1="  - Selfcare portal and Pools, Users will be deleted"
-MSG_UNINSTALL_ITEM2="  - Pritunl VM will be destroyed"
+MSG_UNINSTALL_ITEM2="  - The VPN server (Pritunl VM / NetBird CT) will be destroyed"
 MSG_UNINSTALL_ITEM3="  - SDN configuration will be restored to initial state"
 MSG_UNINSTALL_ITEM4="  - All network configuration will be restored to initial state"
 MSG_UNINSTALL_CONFIRM="Do you want to proceed with uninstall? [y/N]"
 MSG_UNINSTALL_CANCELLED="Uninstall cancelled."
 MSG_UNINSTALL_STARTING="Starting uninstall process..."
 MSG_UNINSTALL_STEP1="Step 1: Deleting RBAC settings..."
-MSG_UNINSTALL_STEP2="Step 2: Destroying Pritunl VM..."
+MSG_UNINSTALL_STEP2="Step 2: Destroying the VPN server (Pritunl VM / NetBird CT)..."
+MSG_UNINSTALL_CERT_BACKUP_REMOVED="Removed the saved NetBird certificate (nb_cert_backup/)."
 MSG_UNINSTALL_STEP3="Step 3: Restoring cluster configuration..."
 MSG_UNINSTALL_STEP4="Step 4: Restoring network configuration..."
 MSG_UNINSTALL_STEP5="Step 5: Removing network diagram (SVG and node notes)..."
@@ -70,11 +71,9 @@ MSG_INPUT_MAINLAN_GW="Enter MainLAN gateway IP"
 MSG_DETECTED_MAINLAN="Detected MainLAN configuration"
 MSG_CONFIRM_MAINLAN="Is this configuration correct? [Y/n]"
 
-MSG_INPUT_PVE_IP="Enter Proxmox VE IP address"
 MSG_DETECTED_PVE_IP="Detected PVE IP"
 MSG_CONFIRM_PVE_IP="Is this configuration correct? [Y/n]"
 
-MSG_INPUT_NUM_PJ="Enter number of projects (NUM_PJ)"
 MSG_NUM_PJ_NOTE="Note: Must be a power of 2 (2, 4, 8, 16)"
 MSG_DEFAULT_NUM_PJ="Default"
 MSG_INVALID_NUM_PJ="Error: Number of projects must be 2, 4, 8, or 16"
@@ -83,25 +82,15 @@ MSG_INPUT_VPNDMZ_CIDR="Enter VPN DMZ network (VPNDMZ_CIDR)"
 MSG_VPNDMZ_NOTE="Note: Minimum /30 network required"
 MSG_SUGGEST_VPNDMZ="Suggested"
 
-MSG_INPUT_VPN_POOL="Enter VPN client pool (VPN_POOL)"
 MSG_VPN_POOL_NOTE="Note: Will be split for OpenVPN/WireGuard and by project count"
 MSG_SUGGEST_VPN_POOL="Suggested"
-MSG_VPN_POOL_SPLIT="VPN Pool Split Result"
 
-MSG_INPUT_PJALL_CIDR="Enter project networks (PJALL_CIDR)"
 MSG_PJALL_NOTE="Note: Will be split into /24 per project"
 MSG_SUGGEST_PJALL="Suggested"
 MSG_PJALL_SPLIT="Project Network Split Result"
 
-MSG_INPUT_PT_IG_IP="Enter Pritunl MainLAN-side IP (PT_IG_IP)"
-MSG_PT_IG_NOTE="Note: This will be the port forwarding destination IP"
 MSG_SUGGEST_PT_IG="Suggested"
-MSG_CHECKING_ARP="Checking ARP table for IP availability..."
-MSG_IP_IN_USE="Warning: This IP address may be in use"
-MSG_IP_AVAILABLE="This IP address is available"
 
-MSG_INPUT_PT_EG_IP="Enter Pritunl VPN DMZ-side IP (PT_EG_IP)"
-MSG_PT_EG_NOTE="Note: This will be the VPN client egress IP to development segments"
 MSG_SUGGEST_PT_EG="Suggested"
 
 MSG_INPUT_PORT_OVPN="(i-1) Enter OpenVPN port range"
@@ -111,18 +100,12 @@ MSG_SUGGEST_PORT_OVPN="Suggested (OpenVPN)"
 MSG_SUGGEST_PORT_WG="Suggested (WireGuard)"
 MSG_PORT_FORMAT="Format: start_port-end_port (e.g., 11856-11863)"
 
-MSG_INPUT_DNS1="Enter DNS server 1"
-MSG_INPUT_DNS2="Enter DNS server 2"
 MSG_SUGGEST_DNS="Suggested"
 
 # Validation messages
-MSG_INVALID_IP="Error: Invalid IP address"
-MSG_INVALID_CIDR="Error: Invalid CIDR notation"
-MSG_NOT_NETWORK_ADDR="Error: CIDR must use network address (e.g., %s)"
 MSG_INVALID_PRIVATE_IP="Error: Not a private IP address range"
 MSG_INVALID_PORT_RANGE="Error: Invalid port range"
 MSG_INSUFFICIENT_PORTS="Error: Insufficient number of ports"
-MSG_NETWORK_CONFLICT="Error: Network address conflict"
 
 # .env generation messages
 MSG_GENERATING_ENV="Generating .env file..."
@@ -137,7 +120,6 @@ MSG_VIEW_SVG="Please review the network diagram"
 
 # Confirmation messages
 MSG_REVIEW_SETTINGS="Please review the configuration"
-MSG_CONFIRM_CONTINUE="Continue with this configuration? [Y/n]"
 MSG_USER_CANCELLED="Cancelled by user"
 MSG_CONTINUING="Continuing..."
 
@@ -172,35 +154,12 @@ MSG_PROCESSING="Processing..."
 MSG_CALCULATING="Calculating..."
 
 # Input prompt messages
-MSG_INPUT_VPN_POOL="VPN Client Pool Configuration"
-MSG_OVERLAPS_WITH="overlaps with"
-MSG_NOT_PRIVATE_IP="is not a private IP address"
-MSG_NUM_PJ_DESC="Enter the number of projects (2, 4, 8, or 16)"
-MSG_NUM_PJ_PROMPT="Enter number of projects"
-MSG_NUM_PJ_ERROR="Invalid value. Please enter 2, 4, 8, or 16."
-MSG_VPNDMZ_DESC="Enter VPN DMZ network (minimum /30 required)"
-MSG_VPNDMZ_PROMPT="Enter VPN DMZ CIDR"
-MSG_PREFIX_TOO_SMALL="Prefix is too small (minimum /30 required)"
-MSG_INPUT_VPNDMZ="VPN DMZ Network Configuration"
-MSG_INPUT_MAINLAN="MainLAN Configuration"
-MSG_INPUT_PVE_IP="Proxmox VE IP Configuration"
-MSG_INPUT_NUM_PJ="Number of Projects Configuration"
-MSG_FINDING_ALTERNATIVE="Conflict detected. Searching for alternative network..."
-MSG_SEARCHING="Searching"
-MSG_ALTERNATIVE_FOUND="Alternative network found"
 
 # Router prompt (Phase0 last)
 MSG_ROUTER_TITLE="Router configuration required"
 MSG_ROUTER_INTRO="Please apply the following settings on your router (values expanded):"
 
 # Port range input
-MSG_PORT_RANGE_TITLE="(i) Port range input"
-MSG_PORT_RANGE_HINT_OV="Enter OpenVPN port range (e.g., 11856-11863). Default uses start+NUM_PJ-1."
-MSG_PORT_RANGE_HINT_WG="Enter WireGuard port range (e.g., 15952-15959). Default uses start+NUM_PJ-1."
-MSG_PORT_RANGE_COUNT_ERR="Port count does not match NUM_PJ (got %d, expected %d). Please re-enter."
-MSG_PORT_RANGE_FORMAT_ERR="Invalid range format. Example: 11856-11863"
-MSG_PORT_RANGE_PROMPT_OV="OpenVPN port range"
-MSG_PORT_RANGE_PROMPT_WG="WireGuard port range"
 
 # SVG diagram note messages
 MSG_SVG_NOTE_TITLE="Add Network Diagram to Proxmox Notes"
@@ -217,7 +176,17 @@ MSG_SDN_BACKUP_START="Taking initial backup of SDN and firewall configuration...
 MSG_SDN_RESTORE_EXISTING="Existing backup found. Restoring SDN and firewall configuration to backup state..."
 MSG_SDN_RESTORE_DONE="Restore to backup state completed"
 MSG_SDN_RESTORE_ONLY_DONE="SDN configuration has been restored to backup state."
-MSG_SDN_RESTORE_NO_BACKUP="No SDN backup found; removed MSL firewall rules and gateway hooks only."
+MSG_SDN_RESTORE_NO_BACKUP="No SDN backup found; MSL Setup network configuration is not installed. Nothing to remove."
+MSG_ENV_VERSION_OLD_ENV="The .env was made by an older version of 00_configNetwork.sh (ENV_VERSION is not %s). Run ./00_configNetwork.sh of this version to create a new one."
+MSG_ENV_VERSION_OLD_INSTALL="MSL Setup is installed from this directory by an older version of MSL Setup (the .env in the SDN backup (sdn_backup/) is of an older format). Run ./99_uninstall.sh with the version used for the install first, then install this version. Nothing was changed."
+MSG_VPN_RECORD_INVALID="The record of the VPN server (%s) is broken. Check the VM / CT of MSL Setup and remove the file."
+MSG_VPN_SERVER_OTHER_NODE="The VPN server (VMID %s) is on node %s, not on this node (%s). Nothing was changed.
+  Move it back to this node, then run this again: Proxmox GUI > the VM/CT > Migrate, or on node %s:
+    %s"
+MSG_VPN_TYPE_UNSUPPORTED="VPN_TYPE=%s is not supported by this version yet. Nothing was changed."
+MSG_SDN_BACKUP_ENV_MISSING="The SDN backup (sdn_backup/) has no .env. It was installed by an older version of MSL Setup, or the backup is broken. Run ./01_networkSetup.sh --restore (or ./99_uninstall.sh) with the version used for the install first, then use this version."
+MSG_SDN_HOST_FW_OPTIONS_RESTORE_FAILED="[WARN] Could not restore the host firewall options of node %s to the values before installation (%s). Set them in the Proxmox GUI if needed."
+MSG_SDN_DC_FW_OPTIONS_RESTORE_FAILED="[WARN] Could not restore the datacenter firewall options to the values before installation (%s). Set them in the Proxmox GUI if needed."
 
 MSG_SDN_APPLY_START="Applying SDN configuration..."
 MSG_SDN_IPSET_START="Starting IPSet creation..."
@@ -251,9 +220,14 @@ MSG_VM_REMOVED="Removal complete."
 MSG_ROUTER_STATIC_ROUTE_LINE=" - Static route: destination %s -> gateway %s"
 MSG_ROUTER_PF_OV_LINE=" - Port forward (OpenVPN): %s-%s/UDP -> %s"
 MSG_ROUTER_PF_WG_LINE=" - Port forward (WireGuard): %s-%s/UDP -> %s"
+MSG_ROUTER_PF_NB_LINE=" - Port forward (NetBird): %s/%s -> %s"
+MSG_ROUTER_NB_IPV6_LATER=" - Without incoming IPv4 (DS-Lite): the incoming IPv6 to the NetBird CT is shown at the end of 02 (the address of the CT is known then)"
+MSG_ROUTER_IPV6_NB_LINE=" - Allow incoming IPv6 (NetBird): destination %s, %s/%s"
+MSG_ROUTER_IPV6_NB_REPLACE="Every run of 02 creates the NetBird CT again and its IPv6 address changes: replace the rules of the previous address."
 MSG_ROUTER_CLEANUP_TITLE="Router configuration no longer needed"
 MSG_ROUTER_CLEANUP_INTRO="The MSL Setup network has been removed. You can delete the following settings from your router:"
 MSG_ROUTER_CLEANUP_ROUTE_LINE=" - Static route: destination %s"
+MSG_ROUTER_CLEANUP_NB_IPV6_LINE=" - Incoming IPv6 to the NetBird CT, if you allowed it (DS-Lite): %s/TCP and %s/UDP"
 
 # SVG generator messages
 MSG_SVG_NOTICE="Generating network diagram now. Please review."
@@ -263,43 +237,7 @@ MSG_SVG_GUI_LABEL="Or via Proxmox GUI:"
 
 
 # Additional UI messages
-MSG_AUTO_DETECTED_MAINLAN="Auto-detected MainLAN (vmbr0 network):"
-MSG_NETWORK="Network"
-MSG_GATEWAY="Gateway"
-MSG_ENTER_MAINLAN_CIDR="Enter MainLAN CIDR"
-MSG_ENTER_MAINLAN_GW="Enter MainLAN Gateway"
-MSG_AUTO_DETECTED_PVE="Auto-detected Proxmox VE IP (vmbr0):"
-MSG_IP_ADDRESS="IP Address"
-MSG_ENTER_PVE_IP="Enter Proxmox VE IP"
 MSG_PROPOSED_NUM_PJ="Proposed number of projects"
-MSG_PROPOSED_VPNDMZ="Proposed VPN DMZ network (minimum /30):"
-MSG_VPN_POOL_SPLIT_DESC="VPN client pool will be split as follows:"
-MSG_VPN_POOL_FIRST_HALF="  - First half (/25): OpenVPN clients"
-MSG_VPN_POOL_SECOND_HALF="  - Second half (/25): WireGuard clients"
-MSG_VPN_POOL_FURTHER_SPLIT="  - Each protocol pool is further split into %d subnets (/%d)"
-MSG_VPN_POOL_MAX_CLIENTS="  - Each project can have up to %d VPN clients (per protocol)"
-MSG_PROPOSED_VPN_POOL="Proposed VPN client pool:"
-MSG_OVPN_POOL_PER_PJ="OpenVPN pools per project:"
-MSG_WG_POOL_PER_PJ="WireGuard pools per project:"
-MSG_ENTER_VPN_POOL="Enter VPN client pool CIDR"
-MSG_PJ_NETWORK_SPLIT_DESC="Project networks will be split as follows:"
-MSG_PJ_NETWORK_TOTAL="  - Total network: %s"
-MSG_PJ_NETWORK_COUNT="  - Split into %d project networks (each /%d)"
-MSG_PJ_NETWORK_DEDICATED="  - Each project has a dedicated /%d network"
-MSG_PROPOSED_PJ_NETWORK="Proposed project networks:"
-MSG_ENTER_PJ_NETWORK="Enter project networks CIDR"
-MSG_NETWORK_CONFIG_FOR="Configuration for this network:"
-MSG_TOTAL_NETWORK="Total network"
-MSG_PJ_NETWORK_SPLIT="Project network split:"
-MSG_PROPOSED_PT_IG="Proposed Pritunl MainLAN-side IP:"
-MSG_ENTER_PT_IG="Enter Pritunl MainLAN-side IP"
-MSG_PROPOSED_PT_EG="Proposed Pritunl VPN DMZ-side IP:"
-MSG_ENTER_PT_EG="Enter Pritunl VPN DMZ-side IP"
-MSG_PROPOSED_DNS1="Proposed DNS server 1:"
-MSG_ENTER_DNS1="Enter DNS server 1"
-MSG_PROPOSED_DNS2="Proposed DNS server 2 (optional):"
-MSG_ENTER_DNS2="Enter DNS server 2 (Enter for default, 'skip' to omit)"
-MSG_SPLIT_RESULT_PREVIEW="Split result preview:"
 MSG_ERROR_PREFIX_TOO_SMALL="Error: /%d cannot be split into %d subnets (would result in /%d). A larger network is required."
 
 # ============================================================================
@@ -439,3 +377,179 @@ MSG_SELFCARE_ERR_USER_EXISTS="ERROR: User '%s' already exists."
 MSG_SELFCARE_ERR_NO_STORAGE="ERROR: No storage available for pool assignment."
 MSG_SELFCARE_ERR_CMD_FAILED="ERROR: Command failed: %s"
 
+
+
+# 02_vpnSetup.sh --destroy
+MSG_VPN_DESTROY_NONE="No VPN server made by 02 is recorded: nothing to remove."
+MSG_VPN_DESTROY_LABEL_PRITUNL="the Pritunl VM"
+MSG_VPN_DESTROY_LABEL_NETBIRD="the NetBird CT"
+MSG_VPN_DESTROY_CONFIRM="Remove %s (VMID %s) with its disks? The VPN users can no longer connect. [y/N]:"
+MSG_VPN_DESTROY_CANCELLED="Cancelled. Nothing was changed."
+MSG_VPN_DESTROY_DONE="Removed %s (VMID %s). Run ./02_vpnSetup.sh to create the VPN server again."
+
+# ============================================================================
+# NetBird (02 input, 0211_createNetBirdCT.sh)
+# ============================================================================
+MSG_NB_INPUT_TITLE="NetBird settings"
+MSG_NB_DOMAIN_PROMPT="Domain name of the NetBird server (e.g. myhome.duckdns.org, netbird.example.com): "
+MSG_NB_DOMAIN_INVALID="Invalid domain name: %s"
+MSG_NB_CUSTOM_DNS_INFO="Custom domain @DOMAIN@: these records are needed at your DNS provider (DNS only, no proxy):
+  - Incoming IPv4 (yes below): A of @DOMAIN@ and admin.@DOMAIN@ = the public IPv4 of the router. No AAAA.
+    - auto: MSL Setup creates the A records with the Cloudflare token and updates them when the public IPv4 changes. Do not change them yourself.
+    - manual: set them yourself before you continue. MSL Setup does not create or update them: if the public IPv4 changes, update them yourself.
+  - DS-Lite (no below): AAAA of both names = the IPv6 of the new CT. No A.
+    - auto: MSL Setup creates the AAAA records with the Cloudflare token and updates them when the IPv6 of the CT changes. Do not change them yourself.
+    - manual: 02 shows the address later and waits until it is set. MSL Setup does not update them.
+      When the VPN server is set up again, the IPv6 of the CT changes: set the address shown then."
+MSG_NB_DOMAIN_APEX_WARN="WARNING: %s looks like a whole domain. Use a name only for NetBird (e.g. netbird.example.com):
+  the admins resolve every name under it through NetBird (a DNS zone of NetBird)."
+MSG_NB_CERT_MODE_INFO="TLS certificate of the domain:
+  auto  : Let's Encrypt, taken and renewed automatically (the domain must be at Cloudflare; an API token is needed)
+  manual: your own certificate and key files (you renew them yourself)"
+MSG_NB_CERT_MODE_PROMPT="Certificate [auto/manual]: "
+MSG_NB_CF_TOKEN_INFO="Cloudflare API token: dashboard Settings > Account API tokens > Create token > template 'Edit zone DNS'.
+  Resources: Specified Domains, only the domain you use; permission: DNS Write only; expiration: No expiration.
+  The token is kept in the CT and used for the DNS record and certificate renewals (not kept on the PVE host).
+  How to create it: https://github.com/zelogx/msl-setup/wiki/NetBird-Prerequisites%3A-Creating-a-Cloudflare-API-Token"
+MSG_NB_CF_TOKEN_PROMPT="Cloudflare API token (not shown): "
+MSG_NB_CF_TOKEN_INVALID="Invalid Cloudflare API token (letters, digits, - and _, 30 characters or more)."
+MSG_NB_CERT_FILE_PROMPT="Certificate file on this host (PEM, the full chain; valid for the domain and admin.<domain>): "
+MSG_NB_KEY_FILE_PROMPT="Private key file on this host (PEM): "
+MSG_NB_CERT_UNREADABLE="Cannot read the file: %s"
+MSG_NB_CERT_NOT_PEM="Not a PEM certificate: %s"
+MSG_NB_KEY_NOT_PEM="Not a PEM private key (or it is encrypted): %s"
+MSG_NB_KEY_MISMATCH="The key %s does not match the certificate %s."
+MSG_NB_CERT_NAME_MISSING="The certificate is not valid for %s: %s
+  One certificate must cover the domain and admin.<domain> (both names in the SAN, or the domain and *.<domain>)."
+MSG_NB_CERT_EXPIRED="The certificate %s has expired (%s)."
+MSG_NB_CERT_EXPIRES_SOON="WARNING: the certificate expires soon (%s). Replace it in time (see the CT notes after the setup)."
+MSG_NB_CERT_NO_CHAIN="WARNING: %s has only one certificate. Use the full chain (the certificate followed by the intermediate ones),
+  otherwise the NetBird apps cannot verify it."
+MSG_NB_CERT_OK="Certificate OK (until %s)."
+MSG_NB_DUCKDNS_TOKEN_PROMPT="DuckDNS token (not shown): "
+MSG_NB_DUCKDNS_TOKEN_INVALID="Invalid DuckDNS token (expected the 36-character token shown on duckdns.org)."
+MSG_NB_IPV4_INBOUND_INFO="Can your Internet connection receive incoming connections over IPv4?
+  No : DS-Lite (transix, v6 connect, Cross Pass, ...)
+  Yes: PPPoE, fixed IP, MAP-E (v6 plus, OCN Virtual Connect, ...)"
+MSG_NB_IPV4_INBOUND_PROMPT="Incoming IPv4 connections possible? [y/n]: "
+MSG_NB_EMAIL_PROMPT="E-mail address of the NetBird owner (administrator login): "
+MSG_NB_EMAIL_INVALID="Invalid e-mail address: %s"
+MSG_NB_INPUT_NO_TTY="%s is required. Run in a terminal, or set %s."
+MSG_NB_PREV_PRITUNL_DESTROY="The previous VPN server is a Pritunl VM (VMID %s). Removing it first..."
+MSG_NB_PREV_NETBIRD_DESTROY="The previous VPN server is a NetBird CT (CTID %s). Removing it first..."
+MSG_NB_CT_TITLE="NetBird CT deployment"
+MSG_NB_CT_PREV_FOUND="Removing the previous NetBird CT (CTID %s)..."
+MSG_NB_CT_REMOVED="Previous NetBird CT removed."
+MSG_NB_CT_NONE="No NetBird CT to remove."
+MSG_NB_CT_RECORD_OTHER="The recorded VPN server (VMID %s) is a %s server, not a NetBird CT; not touching it."
+MSG_NB_STORAGE_LABEL_TEMPLATE="the CT template (vztmpl)"
+MSG_NB_STORAGE_LABEL_DISK="the CT disk (rootdir)"
+MSG_NB_STORAGE_MULTIPLE="Multiple storages are available for %s:"
+MSG_NB_STORAGE_SELECT="Select a storage [1-%s]: "
+MSG_NB_STORAGE_INVALID="Invalid selection."
+MSG_NB_STORAGE_NONE="No enabled storage with '%s' content found."
+MSG_NB_TEMPLATE_CHECK="Checking the CT template (Ubuntu 26.04)..."
+MSG_NB_TEMPLATE_DOWNLOAD="Downloading the CT template %s to %s..."
+MSG_NB_TEMPLATE_READY="CT template: %s"
+MSG_NB_CT_CREATE="Creating the NetBird CT (CTID %s)..."
+MSG_NB_CT_START="Starting the NetBird CT..."
+MSG_NB_CT_NETWORK_WAIT="Waiting for the network of the CT..."
+MSG_NB_CT_CONFIGURE="Configuring the routes and IP forwarding in the CT..."
+MSG_NB_CHECK_TITLE="Checking the reachability from the CT..."
+MSG_NB_CHECK_OK="  OK: %s"
+MSG_NB_CHECK_FAIL="  NG: %s"
+MSG_NB_CHECK_FAILED="Reachability check failed. The CT (CTID %s) is left running for inspection: pct enter %s"
+MSG_NB_IPV6_REQUIRED="The CT has no global IPv6 address on eth0. Without incoming IPv4 (DS-Lite), NetBird is reached over IPv6: enable IPv6 (router advertisement) on the MainLAN."
+MSG_NB_PORT_CHECK="Checking the router port forwards from the Internet (probe server)..."
+MSG_NB_PORT_CHECK_SKIP_DSLITE="Skipping the port forward check (no incoming IPv4). Check from outside after the setup that %s/TCP and %s/UDP of the IPv6 address of the CT are reachable."
+MSG_NB_PORT_CHECK_FAILED="The port forward %s does not reach the NetBird CT: %s
+Check the port forward on your router: %s -> %s, then run ./02_vpnSetup.sh again.
+If the WAN address of your router is 100.64.x.x (CGNAT) or 192.168.x.x etc. (another router in front of it),
+a port forward does not bring connections from outside. Then run ./02_vpnSetup.sh again and answer n to the incoming IPv4
+question, to use incoming IPv6."
+MSG_NB_PORT_CHECK_UNAVAILABLE="WARNING: the port forward %s could not be checked (%s). Continuing; check it from outside after the setup."
+MSG_NB_CT_DONE="NetBird CT deployed: CTID %s, MainLAN %s, vpndmzvn %s"
+MSG_NB_SRC_UNKNOWN="WARNING: the source address of the probe connection was not recorded. After the setup, check in the CT that /var/log/nginx/netbird.access.log shows the public addresses of the clients."
+MSG_NB_SRC_PROBE_IN_LAN="  Source address not judged: the probe server %s is in the LAN (%s; source %s). Check from outside after the setup that /var/log/nginx/netbird.access.log shows public addresses."
+MSG_NB_SRC_ROUTER_GW="WARNING: the router rewrites the source of the port forward to its LAN address (%s).
+  Nginx denies the dashboard and the API to this address, so they stay closed from the Internet,
+  but the logs of Nginx and NetBird do not show the addresses of the clients."
+MSG_NB_SRC_REWRITTEN="The port forward arrives from %s, a private address that is not the router of the MainLAN (%s).
+A router in front of it (e.g. the router of the provider) rewrites the source address. Nginx allows the dashboard
+and the API to the private networks, so they would be open to the Internet. Configure the front router to keep
+the source address of the port forward, then run ./02_vpnSetup.sh again."
+
+# NetBird configuration (0212_configureNetBird.sh)
+MSG_NB_CFG_TITLE="NetBird configuration"
+MSG_NB_CFG_PREPARE="Preparing the CT (packages, the token or the certificate)..."
+MSG_NB_CFG_PUBLIC_IP="Public IPv4: %s (detected by %s)"
+MSG_NB_CFG_PUBLIC_IP_NOT_GLOBAL="The public IPv4 detected by %s (%s) is not a public address.
+Check the network of the CT, then run ./02_vpnSetup.sh again."
+MSG_NB_CFG_DUCKDNS="Registering the domain at DuckDNS..."
+MSG_NB_CFG_DNS_CHECK="Checking the DNS records of the domain (up to 2 minutes)..."
+MSG_NB_CFG_CERTBOT="Preparing certbot (when the saved certificates are not usable, the issuance is checked with a dry run: Let's Encrypt staging, about 1-2 minutes)..."
+MSG_NB_CFG_STEP_FAILED="The step '%s' failed in the NetBird CT (CTID %s). See the output above."
+MSG_NB_CFG_DOCKER="Installing Docker in the CT..."
+MSG_NB_CFG_SERVER="Setting up the NetBird server (getting-started.sh, pulls the images; a few minutes)..."
+MSG_NB_CFG_API="Initializing NetBird (owner, groups, networks, policies)..."
+MSG_NB_CFG_CERT="Setting up the certificate (a saved one if still valid, otherwise Let's Encrypt; about 1-2 minutes)..."
+MSG_NB_CFG_DNS_CHECK_CUSTOM="Checking the DNS records of %s and admin.%s at their name server..."
+MSG_NB_CFG_DNS_AAAA_WAIT="Set the AAAA records of %s and admin.%s to %s (DNS only) at your DNS provider now.
+02 waits up to 10 minutes until the name server answers this address..."
+MSG_NB_CFG_CF_A="Setting the A records of %s and admin.%s at Cloudflare to the public IPv4..."
+MSG_NB_CFG_CF_AAAA="Setting the AAAA records of %s and admin.%s at Cloudflare to the IPv6 of the CT (%s)..."
+MSG_NB_CFG_CERT_MANUAL="Installing your certificate in the CT..."
+MSG_NB_CFG_CERT_SAVED="The certificate is saved for the next run: %s"
+MSG_NB_CFG_CERT_REUSED="The saved certificate of %s is reused (no new certificate taken)."
+MSG_NB_CFG_NGINX="Setting up Nginx..."
+MSG_NB_CFG_DASHBOARD_FAILED="The dashboard %s does not answer from this host through %s (HTTP %s).
+Check Nginx in the CT: pct enter <CTID>, then systemctl status nginx and nginx -t."
+MSG_NB_CFG_ROUTING_PEER="Registering the routing peer (the NetBird client in the CT)..."
+MSG_NB_CFG_ADMIN_USER="Setting up the SSH login of the CT (user msladmin)..."
+MSG_NB_CFG_CHECKS="Checking the NetBird setup..."
+MSG_NB_CFG_NOTES="The configuration, the initial credentials (NetBird owner, SSH) and the update procedures are written to the notes of CT %s."
+MSG_NB_CFG_DONE="The NetBird server for %s is ready."
+# Parts of the CT notes (lib/netbird_ct_notes_en.md); @NAME@ is replaced by 0212
+MSG_NB_NOTES_DNS_DUCKDNS='  - DuckDNS, updated by msl-duckdns-update.timer.'
+MSG_NB_NOTES_DNS_CUSTOM_A='  - Your DNS: A records of @NB_DOMAIN@ and admin.@NB_DOMAIN@ = the public IPv4, DNS only (no proxy).
+  - Do not add AAAA records (the IPv6 of the CT changes when 02 rebuilds it).'
+MSG_NB_NOTES_DNS_CF_A='  - Cloudflare: A records of @NB_DOMAIN@ and admin.@NB_DOMAIN@ = the public IPv4, kept by msl-cloudflare-dns.timer (every 5 minutes). No AAAA records.'
+MSG_NB_NOTES_DNS_CF_AAAA='  - Cloudflare: AAAA records of @NB_DOMAIN@ and admin.@NB_DOMAIN@ = @V6@ (this CT), kept by msl-cloudflare-dns.timer. No A records.'
+MSG_NB_NOTES_DNS_MANUAL_AAAA='  - Your DNS: AAAA records of @NB_DOMAIN@ and admin.@NB_DOMAIN@ = @V6@ (this CT), DNS only.
+  - Update them when 02 rebuilds the CT (its IPv6 changes).'
+MSG_NB_NOTES_DNS_ROUTER_V6='  - Router: allow inbound IPv6 to @V6@ on TCP @NB_TCP_PORT@ and UDP @NB_UDP_PORT@ (replace the rules of a previous CT).'
+MSG_NB_NOTES_IPV4_YES='available'
+MSG_NB_NOTES_IPV4_NO='not available (DS-Lite; inbound over IPv6)'
+MSG_NB_NOTES_CERT_DUCKDNS='- certbot (venv)
+  - `sudo /opt/msl-certbot/bin/pip install -U certbot certbot-dns-duckdns`
+  - Certificates for both hostnames are renewed automatically by msl-certbot-renew.timer.'
+MSG_NB_NOTES_CERT_CLOUDFLARE='- certbot (venv)
+  - `sudo /opt/msl-certbot/bin/pip install -U certbot certbot-dns-cloudflare`
+  - Certificates for both hostnames are renewed automatically by msl-certbot-renew.timer (Cloudflare DNS-01: keep the token valid).'
+MSG_NB_NOTES_CERT_MANUAL='- Certificate (manual)
+  - **Expires: @CERT_END@.** Replace it before that.
+  - On the Proxmox host (one certificate valid for @NB_DOMAIN@ and admin.@NB_DOMAIN@):
+    - `pct push @CTID@ <fullchain> /etc/msl-netbird/tls/@NB_DOMAIN@/fullchain.pem --perms 0644`
+    - `pct push @CTID@ <key> /etc/msl-netbird/tls/@NB_DOMAIN@/privkey.pem --perms 0600`
+  - Then in the CT: `sudo nginx -t && sudo systemctl reload nginx && sudo msl-netbird-check`'
+MSG_NB_NOTES_CONF_DUCKDNS='DuckDNS token'
+MSG_NB_NOTES_CONF_CLOUDFLARE='Cloudflare token (used for certificate renewal)'
+MSG_NB_NOTES_CONF_MANUAL='the certificate in tls/'
+MSG_NB_NOTES_TOO_LONG="The notes of CT %s are %s characters; Proxmox accepts up to %s. The configuration is done, but the notes were not written: the initial passwords are kept in /etc/msl-netbird/*.password in the CT."
+MSG_NB_DONE="NetBird setup complete.
+
+  Dashboard (admins): https://admin.%s:%s/
+    - From the Internet: connect the NetBird app with an account in MSL admins first, then open it
+    - From the LAN: see the note below (other places get a guide page)
+    - The first login shows \"Get started with NetBird\": choose \"Skip to Dashboard\" at the bottom
+  Owner, SSH login and updates: the notes of CT %s (Proxmox GUI: CT %s > Summary > Notes)
+  People: Users > Invite User in the dashboard (group MSL tenant-XX-users); the invitation link works from the Internet,
+          and after the login the dashboard shows the user how to install and set up the NetBird app.
+  Devices of people: their own account. Setup keys only for a machine where no one can log in (e.g. a server). See the notes.
+  Do not add MSL admins to \"Disable DNS management\" in the DNS settings of the dashboard: the admins can no longer
+  open the dashboard from the Internet (admin.<domain> resolves to the CT through the DNS of NetBird)."
+MSG_NB_DONE_LAN="Note: most home routers do not loop back to the public IPv4 (no hairpin NAT).
+  To open the dashboard over IPv4 from a device in the LAN:
+  - With a DNS server for the LAN: add %s and admin.%s -> %s
+  - Without one: add the line \"%s %s admin.%s\" to the hosts file of the device"
+MSG_NB_DONE_MANUAL_CERT="Your certificate expires %s. Replace it before that: the procedure is in the notes of CT %s."

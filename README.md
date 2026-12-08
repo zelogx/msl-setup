@@ -6,11 +6,19 @@
 [![Release Notes](https://img.shields.io/badge/Release-notes-green)](https://www.zelogx.com/documents/release-notes/)
 
 
-Zelogx™ MSL Setup (Multiverse Secure Lab Setup) is a multi-tenant enablement tool for Proxmox, designed for anything from a single node to a Proxmox cluster. It creates isolated multi-tenant environments for each project or team.
+Zelogx™ MSL Setup (Multiverse Secure Lab Setup) is a setup tool that makes Proxmox multi-tenant (The Multi-tenant Enabler).
 
-It automatically configures Proxmox SDN and firewall rules, transforming a plain hypervisor into a collection of multi-tenant-ready virtual spaces. With v2.0, cluster support was added, enabling isolated networks to span multiple nodes through VXLAN Zones and VNets.
+- It creates isolated networks for each project or team, on anything from a single Proxmox node to a multi-node cluster. Since v2.0, isolated networks can also span nodes through VXLAN.
+- It configures Proxmox SDN and the firewall automatically, turning a plain hypervisor into a collection of multi-tenant-ready virtual spaces.
+- It attaches a dedicated VPN to each tenant, so users can securely access their project subnet from anywhere.
+- **Since v2.2.0, you can choose NetBird (WireGuard-based ZTNA) as the VPN server.**
+  - Only one TCP port and one UDP port need to be opened on the router, no matter how many projects you have.
+  - It also works over IPv6 on connections where IPv4 port forwarding is not possible, such as DS-Lite (clients need IPv6 too).
+  - The management API is not exposed to the Internet, and the access path for administrators is set up automatically.
+  - Certificates (Let's Encrypt) are obtained and renewed automatically (with DuckDNS / Cloudflare).
+  - The existing Pritunl option (OpenVPN / WireGuard, with GUI management and MFA) is still available.
 
-By automatically attaching a dedicated VPN to each tenant, it enables authorized users to securely access the appropriate project subnet from anywhere. With GUI-based VPN management through Pritunl and MFA, it minimizes operational overhead while keeping robustness enforced by mechanisms rather than manual discipline.
+It minimizes operational overhead while keeping robustness enforced by mechanisms rather than manual discipline.
 
 > [日本語版はこちら (README_jp.md)](./README_jp.md) <BR>
 > Official Web Site is [here](https://www.zelogx.com)
@@ -40,11 +48,12 @@ Even if a node failure occurs, communication can continue through gateway failov
 ## 2. Quickstart
 > Please see [**Environmental Integrity & System Impact Report**](https://github.com/zelogx/msl-setup/wiki/Environmental-Integrity-&-System-Impact-Report) if you hesitate to run.<BR>
 > The interactive installer detects overlapping networks and prevents you from selecting addresses that conflict with existing networks inside Proxmox.<BR>
-> Please refer to [**Step-by-Step Install instruction**](https://github.com/zelogx/msl-setup/wiki/I-Tried-Installing-a-Multi%E2%80%90Tenant-Tool-on-My-Home-PVE-%E2%80%93-Install-Edition) also for detail installation steps.
+> Please refer to [**Step-by-Step Install instruction**](https://github.com/zelogx/msl-setup/wiki/I-Tried-Installing-a-Multi%E2%80%90Tenant-Enabler-on-My-Home-PVE-%E2%80%93-Installation) also for detail installation steps.
 
 
 ``` bash
 # In Corporate edition,
+apt install -y unzip
 unzip msl-setup-pro-x.x.x_corporate.zip    # change x to correct version number
 cd msl-setup-pro-x.x.x_corporate
 
@@ -53,25 +62,28 @@ apt install -y git
 git clone https://github.com/zelogx/msl-setup.git
 cd msl-setup
 
-# Phase 0: TUI Network Auto Configuration (Check existing network + Automatic network config)
+# Phase 0: TUI Network Auto Configuration (VPN server type + Check existing network + Automatic network config)
 ./00_configNetwork.sh en  # Language: en|jp (default en)
 
 # Phase 1: Network Setup (check config + SDN setup)
 ./01_networkSetup.sh en   # Language: en|jp (default en)
 ./01_networkSetup.sh en --restore   # Restore SDN/network config to backup state
 
-# Phase 2: VPN Setup (Pritunl VM deployment + configuration)
+# Phase 2: VPN Setup (Pritunl VM or NetBird CT deployment + configuration)
+# For NetBird, do the preparation in the Wiki first (DuckDNS or your own domain; see 3.2)
 ./02_vpnSetup.sh en       # Language: en|jp (default en)
 ```
 > [!NOTE]
 > About `02_vpnSetup.sh`
 >
-> * The Pritunl VM provides VPN-based remote access to VMs within each tenant. If you prefer to establish access using a different method (such as Tailscale), you can skip running this script. In that case, you are responsible for implementing appropriate security measures for the tenant and MainLAN environment separately.
-> * The Pritunl VM is not automatically registered as an HA resource upon completion of the installation. If you need to manage the Pritunl VM with Proxmox HA in a clustered environment, configure Proxmox HA separately.
-> * To verify the reachability of the UDP port used by the VPN, an HTTPS request is sent to the public probe API provided by MSL Setup. This is intended to detect during installation whether the VPN server is externally unreachable due to router port forwarding settings or the characteristics of the network connection.
-> * The only data sent to the probe is the UDP port number to be checked. Only the source public IP address and its UDP port number are retained in the logs.
-> * The probe operates by returning UDP packets only to the global IP address from which the probe request originated. It does not provide any mechanism for sending packets to an arbitrary third-party IP address.
+> * The VPN server (the Pritunl VM or the NetBird CT) provides remote access to VMs within each tenant. If you prefer to establish access using a different method (such as Tailscale), you can skip running this script. In that case, you are responsible for implementing appropriate security measures for the tenant and MainLAN environment separately.
+> * The VM / CT of the VPN server is not automatically registered as an HA resource upon completion of the installation. If you need to manage it with Proxmox HA in a clustered environment, configure Proxmox HA separately.
+> * To verify the reachability of the VPN ports (UDP for Pritunl, TCP and UDP for NetBird), an HTTPS request is sent to the public probe API provided by MSL Setup. This is intended to detect during installation whether the VPN server is externally unreachable due to router port forwarding settings or the characteristics of the network connection.
+> * The only data sent to the probe is the port number to be checked. Only the source public IP address and its port number are retained in the logs.
+> * The probe operates by returning packets (or connecting) only to the global IP address from which the probe request originated. It does not provide any mechanism for sending packets to an arbitrary third-party IP address.
 > * The public probe API is operated on a host located in Japan.
+> * The NetBird edition also uses DuckDNS or Cloudflare (DNS records) and Let's Encrypt (certificates).
+> * `./02_vpnSetup.sh en --destroy` removes only the VPN server made by this script (after a confirmation). The network made by Phase 1 stays. Run `./02_vpnSetup.sh` to create it again.
 
 
 ```bash
@@ -80,11 +92,13 @@ cd msl-setup
 
 # (Optional) Uninstall MSL setup completely
 ./99_uninstall.sh en   # Language: en|jp (default en)
+# Stop the VMs / CTs in the tenants (vnetpjXX) first (see Known Issues)
 # This will:
 #   1. Delete RBAC settings (Corporate edition only; calls 0301_setupSelfCarePortal.sh --restore)
-#   2. Destroy Pritunl VM (calls 0201_createPritunlVM.sh --destroy)
+#   2. Destroy the VPN server (calls 0201_createPritunlVM.sh --destroy or 0211_createNetBirdCT.sh --destroy)
 #   3. Restore cluster configuration (calls 0103_clusterSetup.sh --restore)
 #   4. Restore network configuration to backup state (calls 0102_setupNetwork.sh --restore)
+#   Your hook /etc/pve/mslsetup/msl-gw-hook.local.sh is kept (see 3.5)
 
 # (Optional) Cluster operation commands
 # No action is required if the Proxmox cluster was already enabled during the initial setup in v2.0 or later.
@@ -126,65 +140,45 @@ All open-source components --- reproducible setup from scratch.
 
 - Proxmox VE 9.0+ host(s)
 - Internet router (for port forwarding VPN traffic)
+- Packages `jq` and `python3-urwid` (installed automatically by `00_configNetwork.sh` if missing)
+- NetBird edition only: a domain (DuckDNS or your own), and a TCP port and a UDP port of the NetBird CT reachable from the Internet (IPv4 port forwarding, or IPv6 on lines such as DS-Lite)
 
-### 3.2. Upgrade
+### 3.2. Choosing a VPN server
+
+Choose Pritunl or NetBird in `00_configNetwork.sh`. To change it later, uninstall and start again.
+
+| | Pritunl edition | NetBird edition |
+|---|---|---|
+| Connection | VPN (OpenVPN / WireGuard) | ZTNA (WireGuard-based) |
+| Ports to forward on the router | UDP × projects × 2 | 1 TCP + 1 UDP |
+| Static routes on the router | `PJALL_CIDR` and `VPN_POOL` | `PJALL_CIDR` only |
+| DS-Lite etc. (no IPv4 port forwarding) | Not supported | Works over IPv6 (clients need IPv6 too) |
+| Domain and certificate | Not needed | A domain is required (with DuckDNS or Cloudflare, the certificate is issued and renewed automatically) |
+| Remote access for administrators | Set it up yourself | Set up automatically (the management API is not exposed to the Internet) |
+
+- Fewer preparations, or you want OpenVPN → Pritunl edition
+- A DS-Lite line, fewer ports, or remote access for administrators included → NetBird edition
+
+See the [Wiki](https://github.com/zelogx/msl-setup/wiki/Choosing-a-VPN-Server:-Pritunl-vs-NetBird) for a detailed comparison, and [DuckDNS](https://github.com/zelogx/msl-setup/wiki/NetBird-Prerequisites%3A-Using-DuckDNS) / [your own domain](https://github.com/zelogx/msl-setup/wiki/NetBird-Prerequisites%3A-Using-Your-Own-Domain) for the NetBird preparation.
+The values to set on the router (port forwarding and static routes) are shown at the end of `01_networkSetup.sh` and `02_vpnSetup.sh`.
+
+### 3.3. Upgrade
 
 Direct upgrade from v1.x is not supported.
 To install v2.x, uninstall v1.x first by running `./99_uninstall.sh`, then proceed with the v2.x installation.
 
-### 3.3. Network Design Considerations
+If v2.1.4 or earlier is installed, run `./01_networkSetup.sh --restore` (or `./99_uninstall.sh`) **with that version** before using this version.
+This version restores with the settings saved at install (`sdn_backup/.env`), which older versions do not save, so `00_configNetwork.sh` and `01_networkSetup.sh` stop with an error on an installation made by an older version.
 
-MSL Setup automatically proposes network addresses, so you do not need to design all of the following values in advance.
-However, because it cannot automatically identify every network address already used in your environment, please make sure that the proposed addresses do not overlap with any existing networks.
-If necessary, you can adjust them by using the custom setup in `00_configNetwork.sh`.
+### 3.4. Network addresses
 
-In custom setup, the following network addresses need to be provided. Please configure them appropriately.
-If your environment has no additional subnets other than the one connected to Proxmox VE, you can generally keep the example values below as-is, except for (a) and (b), which should be set according to your actual network to avoid conflicts.
+MSL Setup proposes the network addresses automatically and rejects values that overlap with existing networks. It cannot detect every existing network (for example, an IP set inside a stopped VM), so make sure that the proposed addresses do not overlap with existing networks.
+For the meaning of each item and the AUTO / CUSTOM modes, see [Network Addresses (00_configNetwork.sh)](https://github.com/zelogx/msl-setup/wiki/Network-Addresses-%2800_configNetwork.sh%29) in the Wiki.
 
-![Zelogx MSL Setup Network Overview](docs/assets/zelogx-MSL-Setup-withID.svg)
+### 3.5. Extension point: user gateway hook (`msl-gw-hook.local.sh`)
 
-#### a. MainLan (existing vmbr0): (e.g., 192.168.77.0/24 GW: .254)
-- The network address of your company or home lab’s main LAN.
-- This LAN is likely connected to smart speakers, TVs, game consoles, employees’ or family members’ PCs and smartphones, as well as lab-related VMs (such as web servers, Cloudflared, Nextcloud, Samba, personal OpenVPN/WireGuard servers, Unbound DNS, etc.).\
-However, all VMs belonging to individual projects (VMnPJxx) are completely isolated by the PVE Firewall and vnet, ensuring secure separation.
-- The “Pritunl mainlan-side IP” configured later must fall within this IP range.
-- Since most internet routers can only perform port forwarding to LAN-side IP addresses, it is recommended that the Proxmox VE host be connected directly under the router’s LAN segment.
-
-#### b. Proxmox VE host mainlan IP: (e.g., 192.168.77.7)
-- This becomes the destination IP when adding a static route to the Internet router. (Auto-detected, for display)
-
-#### c. vpndmzvn (VPN transit network): (e.g., 192.168.80.0/24 GW: 192.168.80.1)
-- Route used by VPN clients to access development project subnets.
-- Requires at least a /30 network.
-
-#### d. VPN client address pool: (e.g., 192.168.81.0/24)
-- Separated for wg and ovpn. Example: 192.168.81.2–126/25, 192.168.81.129–254/25
-- Further divided into /28 based on the “number of isolated development segments to be created.”
-- Maximum VPN-capable clients per project is 13. For offshore distributed development, securing more would be better.
-
-#### e. Number of isolated development segments (number of projects) to create: (e.g., 8)
-- Minimum is 2, and must be a power of two: 2, 4, 8, 16, etc.
-- If the number of projects is 8: project IDs will be 01–08, and segments will be vnetpj01 to vnetpj08.
-
-#### f. Network address assigned to each project (vnetpjxx) (new): (e.g., 172.16.16.0/20)
-- Network segment for each project. This IP range is divided according to the “number of isolated development segments to be created.”
-- Example: If the network address assigned to vnetpjxx is 172.16.16.0/20 and you are creating 8 segments, it will be divided accordingly as shown below.
-- VM groups inside vnetpjxx (172.16.16.0/24) can communicate freely within that segment.
-- Firewall rules for these VMs are applied at the Datacenter level (traffic within the same project network is allowed; traffic to other private networks is blocked).
-- Mapped to Pritunl server instances and organizations.
-
-#### g. Pritunl mainlan-side IP: (e.g., 192.168.77.10)
-- This becomes the forwarding destination IP when adding port-forwarding rules on the Internet router.
-
-#### h. Pritunl vpndmzvn-side IP: (e.g., 192.168.80.2)
-- Subnet used by Pritunl clients when they exit toward each project’s subnet. Minimum /30 is sufficient but we allocate a larger /24 here.
-
-#### i. UDP ports: 
-- Number of isolated development segments (projects) × 2 = (16)
-
-**Note:**
-- Some routers limit the number of port-forwarding entries. For example, Buffalo routers allow a maximum of 32. Therefore, when deciding (e), you should also consider your router’s maximum port-forwarding capacity.
-- Also, if you are using IPoE with ND Proxy / MAP-E / DS-Lite, there are restrictions on available ports, so you must check in advance.
+You can add your own commands when the gateways are attached or detached (for example, a route to a network behind a VM in a tenant) by editing `/etc/pve/mslsetup/msl-gw-hook.local.sh` (kept on uninstall).
+See [Extension Point: User Hook](https://github.com/zelogx/msl-setup/wiki/Extension-Point:-User-Hook-%28msl%E2%80%90gw%E2%80%90hook.local.sh%29) in the Wiki for details.
 
 ## 4. Known Issues
 
@@ -193,15 +187,21 @@ However, all VMs belonging to individual projects (VMnPJxx) are completely isola
     Instead, it respects the OS / browser `prefers-color-scheme` setting.  
     As a result, when your OS or browser is set to light mode, the diagram may appear with light-theme colors even if the Proxmox GUI is using the dark theme (and vice versa).
 
+- **The firewall rule table in the network diagram may differ from the actual rules**  
+    The diagram always shows the DNS allow rules for `DNS_IP1`, even when it is a public IP address (MSL Setup adds them only for DNS servers with a private IP address), and does not show the rules for `DNS_IP2`. Check the actual rules in Datacenter → Firewall of the Proxmox GUI.
+
 - **Firewall rules whose comment starts with `MSLSetup` are managed by MSL Setup**  
     MSL Setup identifies the Datacenter firewall rules it created by their comment, and deletes them on re-run, restore, and uninstall.  
     Do not edit the comment of these rules, and do not use comments starting with `MSLSetup` for your own rules. A renamed rule will not be removed by MSL Setup, and your own rule with a matching comment may be deleted.
 
 - **Re-run, restore, and uninstall set the firewall options back to their values before MSL Setup**  
-    On the first run, MSL Setup backs up the SDN and firewall state as it was before MSL Setup. Every re-run of `01_networkSetup.sh`, `01_networkSetup.sh --restore`, and `99_uninstall.sh` first restores that state: the SDN objects that MSL Setup creates are deleted (zones `vpndmz` / `devpjNN`, VNets `vpndmzvn` / `vnetpjNN` and their subnets, IPSets `devpjs` / `mainlan` / `vpn_guest_pool` / `all_private_ip` / `vxlan_peers`), and the Datacenter / host firewall options are set back to the backed-up values.  
+    On the first run, MSL Setup backs up the Datacenter / host firewall options as they were before MSL Setup, and the settings (`.env`) used for the install. Every re-run of `01_networkSetup.sh`, `01_networkSetup.sh --restore`, and `99_uninstall.sh` first restores that state: the SDN objects that MSL Setup creates are deleted (zones `vpndmz` / `devpjNN`, VNets `vpndmzvn` / `vnetpjNN` and their subnets, IPSets `devpjs` / `mainlan` / `vpn_guest_pool` / `all_private_ip` / `vxlan_peers`), and the Datacenter / host firewall options are set back to the backed-up values. The objects are removed with the settings saved at install, so editing `.env` afterwards does not change what is removed. If the firewall options cannot be set back, a warning is shown and the rest continues; set them in the Proxmox GUI if needed.  
     Zones, VNets, subnets, and IPSets with other names are kept. Do not use the names above for your own objects. If you change the Datacenter / host firewall options while MSL Setup is installed, set them again after a re-run or restore. The backup is deleted after a successful restore / uninstall, and the next run takes a new one.
 
-- **Error when recreating a Pritunl VM**
+- **Stop the VMs / CTs in the tenants before restore and uninstall**  
+    If `01_networkSetup.sh --restore` or `99_uninstall.sh` is run while VMs / CTs connected to a tenant (`vnetpjNN`) are running, the bridge and the gateway address of that tenant remain on the host, and `00_configNetwork.sh` then reports an overlap with an existing network. Stop those VMs / CTs first. If it has already happened, stop them and run `ifreload -a` on the node.
+
+- **Error when recreating a Pritunl VM (Pritunl edition)**
    When reinstalling after manually detaching a disk from the VM, an orphan volume may remain (the workaround is now shown in the error message).
 
 ## 5. Why This Design Still Matters
@@ -217,7 +217,9 @@ They can coexist — by design.
 ---
 
 
-## 6. Troubleshooting: UDP port forwarding validation failed
+## 6. Troubleshooting: UDP port forwarding validation failed (Pritunl edition)
+
+If the port forwarding check of the NetBird edition fails, follow the message shown (the forwarding to check, and what to do with CGNAT or a router behind another router).
 
 During `02_vpnSetup.sh`, you may encounter an error such as:
 
@@ -239,11 +241,10 @@ In most cases, this is **not** an MSL Setup bug. It is usually caused by **route
    - Make sure the configured UDP ports are forwarded to the mainlan-side IP of the Pritunl VM
 
 2. **If the `01_networkSetup.sh` console log is no longer available**
-   - Re-run it after uninstalling to confirm the required values again
+   - Run `00_configNetwork.sh`: it opens in the read-only mode and shows the applied settings (the UDP ports and the Pritunl mainlan-side IP). No uninstall is needed
 
 ```bash
-./99_uninstall.sh
-./01_networkSetup.sh
+./00_configNetwork.sh
 ```
 
 3. **If you want to change the port numbers and restart from scratch**
@@ -268,10 +269,10 @@ In most cases, this is **not** an MSL Setup bug. It is usually caused by **route
 
 ### If you do not need the VPN server
 
-To delete the deployed Pritunl VM:
+To delete the VPN server (after a confirmation; the network made by Phase 1 stays):
 
 ```bash
-./0201_createPritunlVM.sh --destroy
+./02_vpnSetup.sh en --destroy
 ```
 
 ### If you want to skip this validation temporarily
@@ -295,18 +296,4 @@ ping <GW IP Address>
 
 ### Security & Design Choices (FAQ)
 
-**Q: How does MSL Setup provide VXLAN gateway failover without requiring enterprise-grade network equipment?**
-
-**A:** MSL Setup v2.0 keeps isolated project networks available across cluster nodes by using automatic VXLAN gateway failover within the Proxmox cluster itself.
-
----
-
-**Q: Can VM hopping be prevented?**
-
-**A:** Yes, isolation is enforced at the lab (tenant) boundary.
-
----
-
-**Q: How are API tokens and permissions handled?**
-
-**A:** Zelogx MSL Setup does not use the Proxmox API with tokens. It runs locally on the node and uses the native Proxmox CLI (`pvesh` and related tools) under root.
+For the VXLAN gateway failover, VM hopping prevention, and why Proxmox API tokens are not used, see [Security and Design Choices (FAQ)](https://github.com/zelogx/msl-setup/wiki/Security-and-Design-Choices-%28FAQ%29) in the Wiki.

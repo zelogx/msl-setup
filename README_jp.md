@@ -5,11 +5,19 @@
 [![Official Site](https://img.shields.io/badge/オフィシャル-サイト-blue)](https://www.zelogx.com/ja/)
 [![Release Notes](https://img.shields.io/badge/リリース-ノート-green)](https://www.zelogx.com/ja/documents/release-notes/)
 
-Zelogx™ MSL Setup (Multiverse Secure Lab Setup) は、The Multi-tenant Enablerとして、単一ノードから複数ノードのProxmoxクラスタまでを対象に、案件ごと・チームごとに隔離されたマルチテナント環境を構築するセットアップツールです。
-Proxmox SDNとファイアウォールを自動設定し、素のハイパーバイザーを「マルチテナント対応の仮想空間の集合」へと変貌させます。
-v2.0ではクラスタ対応が追加され、VXLANにより、複数ノードにまたがる隔離ネットワークも利用可能になりました。
-さらに、テナント専用VPNを自動で組み合わせることで、必要な利用者がどこからでも安全に、プロジェクト単位のサブネットへアクセスできます。
-GUIベースのVPN管理（Pritunl）とMFAにより、運用の手間を最小限に抑えつつ、仕組みで堅牢性を維持します。
+Zelogx™ MSL Setup（Multiverse Secure Lab Setup）は、Proxmox をマルチテナント化するセットアップツール（The Multi-tenant Enabler）です。
+
+- 案件やチームごとに隔離されたネットワークを、1 台の Proxmox から複数ノードのクラスタまで作れます。v2.0 からは、VXLAN でノードをまたぐ隔離ネットワークも使えます。
+- Proxmox SDN とファイアウォールを自動で設定し、素のハイパーバイザーを「マルチテナント対応の仮想空間の集合」に変えます。
+- テナント専用の VPN を自動で組み合わせるので、利用者はどこからでも、プロジェクト単位のサブネットに安全にアクセスできます。
+- **v2.2.0 から、VPN サーバーに NetBird（WireGuard ベースの ZTNA）を選べるようになりました。**
+  - ルーターで開けるポートは TCP 1 個と UDP 1 個だけです。PJ が増えても変わりません。
+  - DS-Lite など、IPv4 のポートフォワードができない回線でも、IPv6 で使えます（クライアントにも IPv6 が必要です）。
+  - 管理用の API はインターネットに出さず、管理者の経路も自動で用意します。
+  - 証明書（Let's Encrypt）の取得と更新も自動です（DuckDNS / Cloudflare の場合）。
+  - 従来の Pritunl（OpenVPN / WireGuard、GUI での管理と MFA）も引き続き選べます。
+
+運用の手間を最小限に抑えつつ、仕組みで堅牢性を維持します。
 
 このリポジトリは、その Personal Edition を提供します。
 
@@ -46,15 +54,16 @@ rootでPVEへSSHログイン。
 
 # Corporate editionの場合
 # Downloadしたzipファイルをscpなどで置いてください。
-unzip msl-setup-pro-1.x.x_corporate.zip    # change x to correct version number
-cd msl-setup-pro-1.x.x_corporate
+apt install -y unzip
+unzip msl-setup-pro-x.x.x_corporate.zip    # change x to correct version number
+cd msl-setup-pro-x.x.x_corporate
 
 # Personal editionの場合
 apt install -y git
 git clone https://github.com/zelogx/msl-setup.git
 cd msl-setup
 
-# Phase 0: TUI 自動ネットワーク設定 (既設ネットワーク確認とネットワークアドレス設定)
+# Phase 0: TUI 自動ネットワーク設定 (VPN サーバーの種類の選択、既設ネットワーク確認とネットワークアドレス設定)
 ./00_configNetwork.sh jp  # 言語: en|jp (省略時 en)
 
 # Phase 1: ネットワークセットアップ (設定確認 + SDN構築)
@@ -63,18 +72,21 @@ cd msl-setup
 # Phase 1 完了後、ルーター設定を実施してください（ポートフォワード、静的ルート）
 # Phase 1 終了時に表示される指示に従ってください
 
-# Phase 2: (任意) VPN セットアップ (Pritunl VM 展開 + 設定)
+# Phase 2: (任意) VPN セットアップ (Pritunl の VM か NetBird の CT の展開 + 設定)
+# NetBird 版は、先に Wiki の準備（DuckDNS か独自ドメイン）を済ませてください（4.2 を参照）
 ./02_vpnSetup.sh jp   # 言語: en|jp (デフォルトen)
 ```
 
 > [!NOTE]
 > **`02_vpnSetup.sh`について**
-> - Pritunl VMはVPNで外部から各テナント内のVMにアクセスするための機能です。(tailscaleなど)異なる方法でアクセス経路を作りたい場合などは、本スクリプトの実行をスキップ可能です。その場合、テナント、MainLanのセキュリティの確保は、別途適切に実施する必要があります。
-> - インストール完了時点では、Pritunl VM は自動的に HA リソースとして登録されません。クラスタ運用で Pritunl VM の HA 管理が必要な場合は、別途 Proxmox HA の設定を行ってください。
-> - VPN 用 UDP ポートの到達性確認のため、MSL Setup の公開プローブ API に対して HTTPS リクエストを送信します。ルータのポートフォワード設定や回線仕様により VPN サーバへ外部到達できない状態を、インストール時点で早期検出するためのものです。
-> - 送信されるデータはプローブ先のUDPポート番号のみです。送信元のパブリックIPアドレスとそのUDPポート番号のみログとして保持されます。
-> - プローブリクエスト送信元のグローバル IP アドレスに対してのみ UDP パケットを返す方式で動作し、任意の第三者 IP アドレスを指定して送信する仕組みではありません。  
+> - VPN サーバー（Pritunl の VM / NetBird の CT）は、外部から各テナント内のVMにアクセスするための機能です。(tailscaleなど)異なる方法でアクセス経路を作りたい場合などは、本スクリプトの実行をスキップ可能です。その場合、テナント、MainLanのセキュリティの確保は、別途適切に実施する必要があります。
+> - インストール完了時点では、VPN サーバーの VM / CT は自動的に HA リソースとして登録されません。クラスタ運用で HA 管理が必要な場合は、別途 Proxmox HA の設定を行ってください。
+> - VPN 用のポート（Pritunl 版は UDP、NetBird 版は TCP と UDP）の到達性確認のため、MSL Setup の公開プローブ API に対して HTTPS リクエストを送信します。ルータのポートフォワード設定や回線仕様により VPN サーバへ外部到達できない状態を、インストール時点で早期検出するためのものです。
+> - 送信されるデータはプローブ先のポート番号のみです。送信元のパブリックIPアドレスとそのポート番号のみログとして保持されます。
+> - プローブリクエスト送信元のグローバル IP アドレスに対してのみパケットを返す（接続する）方式で動作し、任意の第三者 IP アドレスを指定して送信する仕組みではありません。  
 > - この公開プローブ API は日本国内のホスト上で運用しています。
+> - NetBird 版は、このほかに DuckDNS か Cloudflare（DNS レコード）と Let's Encrypt（証明書）を使います。
+> - `./02_vpnSetup.sh jp --destroy` で、本スクリプトが作成した VPN サーバーだけを削除できます（確認があります）。フェーズ 1 のネットワークは残ります。作り直すときは `./02_vpnSetup.sh` を実行してください。
 
 
 ```bash
@@ -83,6 +95,8 @@ cd msl-setup
 
 # (任意) MSLセットアップを完全にアンインストール
 ./99_uninstall.sh jp   # 言語: en|jp (省略時 en)
+# 先にテナント（vnetpjXX）の VM・CT を停止してください（既知の問題を参照）
+# 利用者のフック /etc/pve/mslsetup/msl-gw-hook.local.sh は残ります（4.5 を参照）
 
 # (任意）クラスタ運用コマンド
 # v2.0以降の初期セットアップ時に既にProxmoxクラスタ状態だった場合は投入不要
@@ -118,39 +132,7 @@ msldhcp --vmid <VMID> --vnet <VNet名>  # 非対話で指定して実行する�
 
 ## 3. セキュリティと設計上の選択（FAQ）
 
-**Q: MSL Setup は、エンタープライズ向けネットワーク機器を使わずに、どのように VXLAN ゲートウェイのフェイルオーバーを実現しているのですか？**
-
-**A:** MSL Setup v2.0 は、Proxmox クラスタ内部で自動 VXLAN ゲートウェイフェイルオーバーを行うことで、クラスタノードをまたいでも分離されたプロジェクトネットワークを継続利用できるようにしています。
-
-言い換えると、これは軽量な floating VTEP / floating VXLAN gateway のような設計を、完全に Proxmox クラスタ内だけで実現しているものです。
-
-- **外部ネットワークアプライアンス不要**: フェイルオーバー機構は Proxmox ノード内で実装されており、専用の外部ルータやエンタープライズ向けスイッチ基盤に依存しません。
-- **現実的な環境に適した設計**: この方式は、小規模オフィスやホームラボを含む、一般的なスイッチ環境でも動作します。
-- **なぜ EVPN ではないのか？** EVPN は強力ですが、一般的にはより大規模なネットワーク設計や高度な外部ネットワーク要件を前提とします。MSL Setup は、不必要にインフラ構成を複雑化せず、Proxmox ベースのラボ環境に適した、より軽量で実用的な設計を重視しています。
-- **運用上の利点**: クラスタノードに障害が発生しても、自動 VXLAN ゲートウェイフェイルオーバーにより、分離されたプロジェクトネットワークへの到達性を維持できます。
-
-これにより、よりシンプルな構成と低い運用負荷で、クラスタ全体にまたがる分離開発ネットワークを構築できます。
-つまり、ゲートウェイのフェイルオーバー問題を外部ネットワーク機器に押し付けず、Proxmox クラスタ内部だけで解決する設計です。
-
----
-
-**Q: VMホッピングは防げますか？**
-
-**A:** はい。ラボ（テナント）境界で隔離が強制されます。
-
-- **ラボ内**: 同一ラボ内のVM同士は相互通信を許可します。アプリ/クラスター/サービスの現実的な検証に必要な自由度を確保します。
-- **ラボ間**: Nftables + Proxmox SDN（“マルチバース・エンフォーサー”）が案件ゾーン間の通信を遮断します。
-- **ラボからホスト/管理系**: VPNクライアントプールと上流ゲートウェイ以外へのフォワードはデフォルトで遮断。ホスト管理ネットワークや他ラボは不可視のままです。
-
----
-
-**Q: APIトークンと権限管理はどうしていますか？**
-
-**A:** Zelogx MSL SetupはProxmox APIのトークン認証を使いません。ノード上でローカル実行し、root権限のProxmox CLI（`pvesh`など）を使用します。
-
-- **なぜroot？** SDNオブジェクト、ブリッジ、nftablesの設定はProxmox上のシステムレベル操作であり、特権が必須です。
-- **設計上の選択**: 追加のAPI面やトークンライフサイクルを持ち込まず、既存のProxmox権限モデルに依存します。変更内容は標準のProxmox SDN/Firewall設定として可視化され、監査やハードニング対象が増えません。
-
+VXLAN ゲートウェイのフェイルオーバー、VM ホッピングの防止、API トークンを使わない理由などは、Wiki の [セキュリティと設計上の選択（FAQ）](https://github.com/zelogx/msl-setup/wiki/%E3%82%BB%E3%82%AD%E3%83%A5%E3%83%AA%E3%83%86%E3%82%A3%E3%81%A8%E8%A8%AD%E8%A8%88%E4%B8%8A%E3%81%AE%E9%81%B8%E6%8A%9E%EF%BC%88FAQ%EF%BC%89) を参照してください。
 
 ## 4. 開始方法
 
@@ -158,63 +140,45 @@ msldhcp --vmid <VMID> --vnet <VNet名>  # 非対話で指定して実行する�
 
 - Proxmox VE 9.0+ host(s)
 - Internet router (for port forwarding VPN traffic)
+- パッケージ `jq`・`python3-urwid`（無ければ `00_configNetwork.sh` が自動でインストールします）
+- NetBird 版のみ: ドメイン（DuckDNS か、独自ドメイン）と、インターネットから NetBird の CT に届く TCP・UDP のポート（IPv4 のポートフォワード、または DS-Lite などでは IPv6）
 
-### 4.2. アップグレード
+### 4.2. VPN サーバーの選び方
+
+`00_configNetwork.sh` で Pritunl と NetBird から選びます。後から変えるには、アンインストールしてやり直す必要があります。
+
+| | Pritunl 版 | NetBird 版 |
+|---|---|---|
+| 接続の方式 | VPN（OpenVPN / WireGuard） | ZTNA（WireGuard ベース） |
+| ルーターで転送するポート | UDP × PJ 数 × 2 | TCP 1 個 + UDP 1 個 |
+| ルーターの static route | `PJALL_CIDR` と `VPN_POOL` の 2 つ | `PJALL_CIDR` だけ |
+| DS-Lite など（IPv4 のポートフォワードができない回線） | 使えません | IPv6 で使えます（クライアントにも IPv6 が必要です） |
+| ドメインと証明書 | 不要 | ドメインが必須（DuckDNS と Cloudflare なら証明書は自動で取得・更新） |
+| 管理者の外部からのアクセス | 自分で設定 | 自動で設定（管理用の API は外に公開しない） |
+
+- 準備を少なく始めたい、OpenVPN を使いたい → Pritunl 版
+- DS-Lite の回線、ポートを増やしたくない、管理者の経路もまとめて用意したい → NetBird 版
+
+詳しい比較は [Wiki](https://github.com/zelogx/msl-setup/wiki/VPN-%E3%82%B5%E3%83%BC%E3%83%90%E3%83%BC%E3%81%AE%E9%81%B8%E3%81%B3%E6%96%B9:-Pritunl-%E7%89%88%E3%81%A8-NetBird-%E7%89%88%E3%81%AE%E6%AF%94%E8%BC%83) を、NetBird 版の準備は [DuckDNS](https://github.com/zelogx/msl-setup/wiki/NetBird-%E7%89%88%E3%81%AE%E6%BA%96%E5%82%99%3A-DuckDNS-%E3%82%92%E4%BD%BF%E3%81%86%E5%A0%B4%E5%90%88) / [独自ドメイン](https://github.com/zelogx/msl-setup/wiki/NetBird-%E7%89%88%E3%81%AE%E6%BA%96%E5%82%99%3A-%E7%8B%AC%E8%87%AA%E3%83%89%E3%83%A1%E3%82%A4%E3%83%B3%E3%82%92%E4%BD%BF%E3%81%86%E5%A0%B4%E5%90%88) を参照してください。
+ルーターに設定する値（ポートフォワード・static route）は、`01_networkSetup.sh` と `02_vpnSetup.sh` の最後に表示されます。
+
+### 4.3. アップグレード
 
 v1.xからのアップグレードには対応してません。
 v2.xをインストールする場合はv1.xを./99_uninstall.shでアンインストール後にv2.xをインストールしてください。
 
-### 4.3. ネットワークアドレス
+v2.1.4 以前の版を導入している場合は、この版を使う前に、**導入したときの版で** `./01_networkSetup.sh --restore`（または `./99_uninstall.sh`）を実行してください。
+この版は、導入したときに保存した設定（`sdn_backup/.env`）でリストアします。以前の版はこれを保存していないので、以前の版で導入した環境では、`00_configNetwork.sh` と `01_networkSetup.sh` がエラーで止まります。
 
-MSL Setup はネットワークアドレスを自動提案するため、以下の設定を事前にすべて設計しておく必要はありません。
-一方で、利用環境内のすべての既設ネットワークを自動検出できるわけではないため、提案されたアドレスが既設ネットワークと重複しないことはご確認ください。
-必要な場合は、`00_configNetwork.sh` のカスタムセットアップで調整できます。
+### 4.4. ネットワークアドレス
 
-カスタムセットアップでは以下のネットワークアドレスの入力が必要となります。\
-Proxmox VEが接続しているサブネットワーク以外にセグメントがないという場合には、a,b以外は重複がない限り以下の例のままでもよいかと思います。a,bは現在利用中のネットワークを指定すれば問題ありません。
+MSL Setup はネットワークアドレスを自動で提案し、既設ネットワークと重なる値は入力できないようにしています。ただし、すべての既設ネットワークを検出できるわけではない（停止中の VM の中で設定した IP など）ので、提案されたアドレスが既設ネットワークと重ならないことは確かめてください。
+各項目の意味と AUTO / CUSTOM の違いは、Wiki の [ネットワークアドレスの設定（00_configNetwork.sh）](https://github.com/zelogx/msl-setup/wiki/%E3%83%8D%E3%83%83%E3%83%88%E3%83%AF%E3%83%BC%E3%82%AF%E3%82%A2%E3%83%89%E3%83%AC%E3%82%B9%E3%81%AE%E8%A8%AD%E5%AE%9A%EF%BC%8800_configNetwork.sh%EF%BC%89) を参照してください。
 
-![Zelogx MSL Setup Network Overview](docs/assets/zelogx-MSL-Setup-withID.svg)
+### 4.5. 拡張ポイント: ユーザーフック（`msl-gw-hook.local.sh`）
 
-#### (a) **MainLan(vmbr0既設):** (例：`192.168.77.0/24` GW: `.254`)
-   - 会社・自宅ラボのメインのLANのネットワークアドレス。
-   - スマートスピーカーやTV, ゲーム機, 従業員, 家族のPC, スマホ, LAB用のVM(webサーバ, Cloudflare, nextcloud,samba, 個人用OpenVPN/Wireguard, Unbound DNSなど)などが接続されていると思いますが、各PJに分離されたVMからは、PVE Firewall, vnetにより完全に分離されるので、安全。
-   - 後続の「Pritunlのmainlan側のIP」がこのIPレンジ内でなくてはならない。
-   - インターネットルータの多くはLAN側IPにしかポート転送できないので、インターネットルータの直下のLANに接続してあることが望ましい。
-
-#### (b) **Proxmox PVEのmainlanのIP:** (例：`192.168.77.2`)
-   - インターネットルータへのstatic route追加時、宛先IPとなる。(自動取得、表示用)
-
-#### (c) **vpndmzvn(新設):** (例：`192.168.80.0/24` GW: `192.168.80.1`)
-   - VPNクライアントが各開発PJ用サブネットへアクセスするための経路
-   - 最低/30のネットワークアドレスが必要。
-
-#### (d) **クライアントへの配布IP:** (例：`192.168.81.0/24`)
-   - wgとovpnで分けられる。例：`192.168.81.2-126/25`, `192.168.81.129-254/25`
-   - これを更に「作成する開発用分離セグメントの作成数」で分割し/28とする。
-   - 各PJ用にVPNできるクライアント数は最大13人となる。オフショア分散開発などはもっと多目に確保するとよい。
-
-#### (e) **作成する開発用分離セグメントの作成数(PJ数):** (例：`8`)
-   - 最低2で2のn乗2,4,8,16などになっている必要がある。
-   - PJ数が8個の場合:PJ-IDは01-08で作成されます。セグメントもvnetpj01～vnetpj08で作成されます。
-
-#### (f) **各PJ(vnetpjxx)に割り当てるネットワークアドレス(新設):** (例：`172.16.16.0/20`)
-   - Project用セグメント。このIPレンジを「作成する開発用分離セグメントの作成数」で分割する。
-   - 例：vnetpjxxに割り当てるネットワークアドレスが`172.16.16.0/20`、作成する開発用分離セグメントの作成数:8の場合、以下のように分割される
-   - vnetpjxx内のVM群(`172.16.16.0/24`)は、上記セグメント内で通信は自由。
-   - このVMへのFW設定はDatacenterレベルのルールで制御される（同一プロジェクトのネットワーク内の通信は許可、他のプライベートネットワーク宛の通信は遮断）。
-   - Pritunlのorgに対応
-
-#### (g) **Pritunlのmainlan側のIP:** (例：`192.168.77.9`)
-   - インターネットルータへのポートフォワード追加時の転送先IPとなる。
-
-#### (h) **Pritunlのvpndmzvn側のIP:** (例：`192.168.80.2`)
-   - Pritunlのクライアントが各PJ用サブネットに出ていくときのサブネットです。最低/30あれば間に合いますがここでは大きく/24で取ってます。
-
-#### (i) **UDP ports** 
-   - 作成する開発用分離セグメントの作成数(PJ数) x 2　(OpenVPN+Wireguard分):(`合計16ポート 11856-11863, 15952-15959`)
-
-> **注意:** ルーターによっては、ポートフォワードできる数に制限がある。Buffaloルータでは最大32個でした。なので、(e)を決める際にはルータの最大ポートフォーワード数も念頭に置いて決定すること。
-> また、IPoEでNDプロキシ/MAP-E/DS-Liteなどを使用している場合は使用できるポートに制限があるので、あらかじめ確認する必要がある。
+ゲートウェイの付け外しのときに独自の処理（例: テナント内の VM の先にあるネットワークへの経路）を追加できます。`/etc/pve/mslsetup/msl-gw-hook.local.sh` を編集します（アンインストールしても残ります）。
+詳しくは Wiki の [拡張ポイント: ユーザーフック](https://github.com/zelogx/msl-setup/wiki/%E6%8B%A1%E5%BC%B5%E3%83%9D%E3%82%A4%E3%83%B3%E3%83%88:-%E3%83%A6%E3%83%BC%E3%82%B6%E3%83%BC%E3%83%95%E3%83%83%E3%82%AF%EF%BC%88msl%E2%80%90gw%E2%80%90hook.local.sh%EF%BC%89) を参照してください。
 
 ## 5. 既知の問題 (Known Issues)
 
@@ -223,15 +187,21 @@ Proxmox VEが接続しているサブネットワーク以外にセグメント�
    代わりに、OS／ブラウザ側の `prefers-color-scheme` 設定に従って描画されます。  
    そのため、OSやブラウザがライトテーマの場合は、Proxmox GUIをダークテーマにしていても図はライトテーマ相当の配色で表示される場合があります（その逆も同様です）。
 
+- **ネットワーク図のファイアウォールルールの表は、実際のルールと一部異なる場合があります**  
+   図には、`DNS_IP1` がパブリック IP の場合も、`DNS_IP1` への DNS の許可ルールが表示されます（MSL Setup がこのルールを作るのは、プライベート IP の DNS サーバだけです）。また、`DNS_IP2` へのルールは表示されません。実際のルールは、Proxmox の GUI の Datacenter → Firewall で確認してください。
+
 - **コメントが `MSLSetup` で始まるファイアウォールルールは MSL Setup が管理します**  
    MSL Setup は、自身が作成した Datacenter のファイアウォールルールをコメントで識別し、再実行・リストア・アンインストール時に削除します。  
    これらのルールのコメントは変更しないでください。また、ご自身で追加するルールには `MSLSetup` で始まるコメントを使用しないでください。コメントを変更したルールは MSL Setup では削除されず、一致するコメントを付けた独自ルールは削除される場合があります。
 
 - **再実行・リストア・アンインストールで、ファイアウォールのオプションは MSL Setup の導入前の値に戻ります**  
-   MSL Setup は初回実行時に、導入前の SDN とファイアウォールの状態をバックアップします。`01_networkSetup.sh` の再実行、`01_networkSetup.sh --restore`、`99_uninstall.sh` はいずれも、最初にその状態へ戻します。MSL Setup が作成する SDN オブジェクト（Zone `vpndmz` / `devpjNN`、VNet `vpndmzvn` / `vnetpjNN` とその Subnet、IPSet `devpjs` / `mainlan` / `vpn_guest_pool` / `all_private_ip` / `vxlan_peers`）は削除され、Datacenter / ホストのファイアウォールのオプションはバックアップ時の値に戻ります。  
+   MSL Setup は初回実行時に、導入前の Datacenter / ホストのファイアウォールのオプションと、導入に使った設定（`.env`）をバックアップします。`01_networkSetup.sh` の再実行、`01_networkSetup.sh --restore`、`99_uninstall.sh` はいずれも、最初にその状態へ戻します。MSL Setup が作成する SDN オブジェクト（Zone `vpndmz` / `devpjNN`、VNet `vpndmzvn` / `vnetpjNN` とその Subnet、IPSet `devpjs` / `mainlan` / `vpn_guest_pool` / `all_private_ip` / `vxlan_peers`）は削除され、Datacenter / ホストのファイアウォールのオプションはバックアップ時の値に戻ります。削除は導入したときに保存した設定で行うので、後から `.env` を編集しても、削除の対象は変わりません。ファイアウォールのオプションを戻せなかったときは警告を表示して先に進むので、必要であれば Proxmox の GUI で設定してください。  
    これ以外の名前の Zone・VNet・Subnet・IPSet は削除されません。ご自身で作成するものには、上記の名前を使わないでください。MSL Setup の導入中に Datacenter / ホストのファイアウォールのオプションを変更した場合は、再実行・リストアの後に設定し直してください。バックアップはリストア・アンインストールの成功後に削除され、次回の実行時に取り直されます。
 
-- **Pritunl VM再作成時のエラー**
+- **リストア・アンインストールの前に、テナントの VM・CT を停止してください**  
+   テナント（`vnetpjNN`）につながる VM・CT を起動したまま `01_networkSetup.sh --restore` や `99_uninstall.sh` を実行すると、そのテナントのブリッジとゲートウェイのアドレスがホストに残り、その後の `00_configNetwork.sh` で既設ネットワークとの重複として扱われます。先にそれらの VM・CT を停止してください。既に残ってしまった場合は、VM・CT を停止してから、そのノードで `ifreload -a` を実行してください。
+
+- **Pritunl VM再作成時のエラー（Pritunl 版）**
    手動でVMからディスクをデタッチした状態での再インストール時、orphan volumeが残ることがある（対処法はエラーメッセージに表示するようにしました）
 
 ## 6. あとがき
@@ -242,7 +212,9 @@ Proxmox VEが接続しているサブネットワーク以外にセグメント�
 
 なお、この記事は家庭LABおじさんも出来るレベルで記載してますが、中小ソフトハウス、少人数SaaS開発、SIer、SES会社向けです。
 
-## 7. トラブルシューティング: UDP port forwarding validation failed
+## 7. トラブルシューティング: UDP port forwarding validation failed（Pritunl 版）
+
+NetBird 版でポートフォワードの確認に失敗した場合は、表示される案内（確かめる転送の設定、CGNAT や二重ルーターの場合の対処）に従ってください。
 
 このチェックでは、MSL Setup の公開プローブ API に対して HTTPS リクエストを送信し、そのリクエストを送った元のグローバル IP アドレスに対してのみ UDP パケットを返すことで、指定した VPN 用 UDP ポートの到達性を確認します。
 
@@ -265,11 +237,10 @@ ERROR: UDP port forwarding validation failed
    - 設定した UDP ポートが、Pritunl VM の mainlan 側 IP に向いていることを確認してください
 
 2. **01_networkSetup.sh のログが残っていない場合**
-   - 一度アンインストールしてから再実行すると、必要な設定値を再確認できます
+   - `00_configNetwork.sh` を実行すると参照モードで開き、適用中の設定（UDP ポートと Pritunl の mainlan 側 IP）を確認できます。アンインストールは不要です
 
 ```bash
-./99_uninstall.sh jp
-./01_networkSetup.sh jp
+./00_configNetwork.sh jp
 ```
 
 3. **ポート番号を変更して最初からやり直したい場合**
@@ -294,10 +265,10 @@ ERROR: UDP port forwarding validation failed
 
 ### VPN サーバが不要な場合
 
-Pritunl VM を削除するには、以下を実行してください。
+VPN サーバーを削除するには、以下を実行してください（確認があります。フェーズ 1 のネットワークは残ります）。
 
 ```bash
-./0201_createPritunlVM.sh jp --destroy
+./02_vpnSetup.sh jp --destroy
 ```
 
 ### ルータ設定は後で行うため、このチェックを一時的にスキップしたい場合

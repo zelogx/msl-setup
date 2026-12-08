@@ -1,0 +1,10 @@
+# Zelogx(TM) Multi-Project Secure Lab Setup - installed by 0212_configureNetBird.sh
+# Sets the A (incoming IPv4) or AAAA (DS-Lite) records of the NetBird server at Cloudflare (see msl-cloudflare-dns.sh)
+[Unit]
+Description=MSL Setup: set the DNS records of the NetBird server at Cloudflare
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/msl-cloudflare-dns.sh

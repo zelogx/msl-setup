@@ -1,0 +1,12 @@
+# Zelogx(TM) Multi-Project Secure Lab Setup - installed by 0212_configureNetBird.sh
+# Every 5 minutes, and 1 minute after boot
+[Unit]
+Description=MSL Setup: update the DuckDNS records of the NetBird server every 5 minutes
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=5min
+Persistent=false
+
+[Install]
+WantedBy=timers.target

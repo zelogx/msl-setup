@@ -11,6 +11,7 @@
 # Main functions/commands used:
 #   - 0301_setupSelfCarePortal.sh --restore: Remove RBAC (Corporate edition only)
 #   - 0201_createPritunlVM.sh --destroy: Remove Pritunl VM
+#   - 0211_createNetBirdCT.sh --destroy: Remove the NetBird CT (VPN_TYPE=netbird)
 #   - 0103_clusterSetup.sh --restore: Remove cluster (keepalived/VXLAN peers) setup
 #   - 0102_setupNetwork.sh --restore: Restore network configuration, remove msldhcp
 #   - remove_network_diagram: Remove the SVG and node notes block created by 00
@@ -116,6 +117,20 @@ else
 fi
 source lib/router_prompt.sh
 
+# Refuse an install of an older version before asking (no backward
+# compatibility: it must be uninstalled with the version used for it)
+msl_require_current_install
+
+# Type of the VPN server made by 02 (Step 2): the record (lib/common.sh
+# vpn_record_read; a broken record stops here, before the confirmation)
+VPN_SERVER_TYPE="pritunl"
+if vpn_record_read; then
+    VPN_SERVER_TYPE="$VPN_RECORD_TYPE"
+    # It must be on this node (pct / qm see this node only; REVIEW_NOTES
+    # F-37): checked before the confirmation, nothing changed
+    vpn_server_require_local "$VPN_RECORD_VMID" "$VPN_RECORD_TYPE"
+fi
+
 # ============================================================================
 # Logging Setup
 # ============================================================================
@@ -169,6 +184,9 @@ fi
 
 # User confirmed - proceed with uninstall
 log_info "User confirmed uninstall. Starting process..."
+
+# Values for the router guidance, read before 0102 --restore deletes the backup
+router_prompt_save_cleanup_values "$MSL_SDN_BACKUP_ENV"
 echo "$MSG_UNINSTALL_STARTING"
 echo ""
 
@@ -198,20 +216,42 @@ echo ""
 # ============================================================================
 
 echo "$MSG_UNINSTALL_STEP2"
-log_info "Step 2: Destroying Pritunl VM..."
-if [ ! -f "0201_createPritunlVM.sh" ]; then
-    log_error "0201_createPritunlVM.sh not found"
-    echo "$MSG_UNINSTALL_FAILED"
-    die "Required script not found: 0201_createPritunlVM.sh"
-fi
+log_info "Step 2: Destroying the VPN server (${VPN_SERVER_TYPE})..."
+case "$VPN_SERVER_TYPE" in
+    pritunl)
+        if [ ! -f "0201_createPritunlVM.sh" ]; then
+            log_error "0201_createPritunlVM.sh not found"
+            echo "$MSG_UNINSTALL_FAILED"
+            die "Required script not found: 0201_createPritunlVM.sh"
+        fi
+        if ! bash 0201_createPritunlVM.sh "$MSL_LANG" --destroy; then
+            log_error "Failed to destroy Pritunl VM"
+            echo "$MSG_UNINSTALL_FAILED"
+            die "VM destruction failed. Check logs for details."
+        fi
+        ;;
+    netbird)
+        if [ ! -f "0211_createNetBirdCT.sh" ]; then
+            log_error "0211_createNetBirdCT.sh not found"
+            echo "$MSG_UNINSTALL_FAILED"
+            die "Required script not found: 0211_createNetBirdCT.sh"
+        fi
+        if ! bash 0211_createNetBirdCT.sh "$MSL_LANG" --destroy; then
+            log_error "Failed to destroy the NetBird CT"
+            echo "$MSG_UNINSTALL_FAILED"
+            die "CT destruction failed. Check logs for details."
+        fi
+        ;;
+esac
 
-if ! bash 0201_createPritunlVM.sh "$MSL_LANG" --destroy; then
-    log_error "Failed to destroy Pritunl VM"
-    echo "$MSG_UNINSTALL_FAILED"
-    die "VM destruction failed. Check logs for details."
-fi
+log_info "VPN server destruction completed"
 
-log_info "Pritunl VM destruction completed"
+# The NetBird certificate saved by 0212 (private key included; NetBird plan Q-27)
+if [[ -d "${SCRIPT_DIR}/nb_cert_backup" ]]; then
+    rm -rf -- "${SCRIPT_DIR:?}/nb_cert_backup"
+    echo "$MSG_UNINSTALL_CERT_BACKUP_REMOVED"
+    log_info "Removed ${SCRIPT_DIR}/nb_cert_backup"
+fi
 echo ""
 
 # ============================================================================

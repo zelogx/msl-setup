@@ -838,8 +838,18 @@ if [[ ${#need[@]} -eq 0 ]]; then
     exit 0
 fi
 export DEBIAN_FRONTEND=noninteractive
-apt-get update -y >/dev/null 2>&1
-apt-get install -y "${need[@]}" >/dev/null 2>&1
+apt_log="$(mktemp)"
+trap 'rm -f "$apt_log"' EXIT
+if ! apt-get update -y >"$apt_log" 2>&1; then
+    echo "[ERROR] apt-get update failed on $(hostname -s). Last output:" >&2
+    tail -n 20 "$apt_log" >&2
+    exit 1
+fi
+if ! apt-get install -y "${need[@]}" >"$apt_log" 2>&1; then
+    echo "[ERROR] apt-get install ${need[*]} failed on $(hostname -s). Last output:" >&2
+    tail -n 20 "$apt_log" >&2
+    exit 1
+fi
 mkdir -p "$(dirname "$marker")"
 for p in "${need[@]}"; do
     grep -Fxq "$p" "$marker" 2>/dev/null || echo "$p" >> "$marker"
@@ -973,6 +983,8 @@ EOF
 ################################################################################
 # Function: create_vip_hook
 # Description: Create msl-vip-hook script with NUM_PJ loop and GARP cycles.
+#              At the end, it calls the user hook
+#              /etc/pve/mslsetup/msl-gw-hook.local.sh if it exists.
 #
 # Main commands/functions used:
 #   - cat: Generate hook script
@@ -1091,6 +1103,14 @@ case "$ACTION" in
         exit 1
         ;;
 esac
+
+# User hook (not overwritten by MSL Setup). pmxcfs cannot hold the exec bit,
+# so run it via bash. Failures and timeouts are logged and ignored.
+GW_HOOK_LOCAL="/etc/pve/mslsetup/msl-gw-hook.local.sh"
+if [[ -f "$GW_HOOK_LOCAL" ]]; then
+    timeout 30 bash "$GW_HOOK_LOCAL" "$ACTION" "" \
+        || log "msl-gw-hook.local.sh failed or timed out (ignored): action=${ACTION}"
+fi
 EOF
     chmod 755 "$HOOK_PATH"
 }

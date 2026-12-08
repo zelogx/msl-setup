@@ -1,0 +1,57 @@
+#!/bin/bash
+################################################################################
+# Zelogx Multi-Project Secure Lab Setup
+#
+# Filename: /etc/pve/mslsetup/msl-gw-hook.local.sh
+# Purpose : User-defined hook. Called at the end of gateway attach/detach
+#           (msl-vip-hook.sh in cluster mode, mslsetup-vxlan-gw otherwise).
+#
+# This file is NOT overwritten by MSL Setup. Add your own commands below.
+# The latest template is always installed as msl-gw-hook.local.sh.example.
+#
+# Called as:  msl-gw-hook.local.sh <ACTION> [IFACE]
+#   ACTION = master | backup | fault | stop
+#   IFACE  = interface name (non-cluster mode only; empty in cluster mode)
+#
+# Guidelines:
+#   - Make every command idempotent. This hook can run more than once.
+#       add a route    -> ip route replace ...
+#       delete a route -> ip route del ... 2>/dev/null || true
+#   - In non-cluster mode, this hook runs once per interface. If a command
+#     depends on a specific interface, check IFACE (see examples).
+#   - Keep it short. It is killed after 30 seconds.
+#   - A failure here does not stop MSL Setup's own processing.
+################################################################################
+
+ACTION="${1:-}"
+IFACE="${2:-}"
+
+log() {
+    logger -t msl-gw-hook-local "$*"
+}
+
+case "$ACTION" in
+    master)
+        # ---- Add your commands for MASTER below ----------------------------
+        # Example: route to a network behind a VM in tenant 03
+        # if [[ -z "$IFACE" || "$IFACE" == "vnetpj03" ]]; then
+        #     ip route replace 172.18.16.0/24 via 172.16.18.10 dev vnetpj03
+        # fi
+        # --------------------------------------------------------------------
+        log "master done (iface=${IFACE:-all})"
+        ;;
+    backup|fault|stop)
+        # ---- Add your commands for BACKUP / FAULT / STOP below -------------
+        # Example: remove the route added above
+        # if [[ -z "$IFACE" || "$IFACE" == "vnetpj03" ]]; then
+        #     ip route del 172.18.16.0/24 via 172.16.18.10 dev vnetpj03 2>/dev/null || true
+        # fi
+        # --------------------------------------------------------------------
+        log "${ACTION} done (iface=${IFACE:-all})"
+        ;;
+    *)
+        log "unknown action '${ACTION}'"
+        ;;
+esac
+
+exit 0

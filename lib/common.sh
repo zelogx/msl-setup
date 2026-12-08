@@ -13,10 +13,14 @@
 #   - log_error(): Error logging with timestamps
 #   - log_warn(): Warning logging with timestamps
 #   - die(): Error exit with cleanup
-#   - backup_file(): File backup with timestamp
 #   - validate_ip(): IP address validation
-#   - validate_cidr(): CIDR notation validation
 #   - setup_logging(): Initialize logging with optional context name
+#   - msl_require_env_version() / msl_require_current_install(): Refuse a .env
+#     or an install of an older version (ENV_VERSION)
+#   - vpn_record_read() / vpn_record_write() / vpn_record_remove(): The record
+#     of the VPN server created by 02 (.last_created_vmid)
+#   - enable_icmp_rule_by_comment() / disable_icmp_rule_by_comment(): The ICMP
+#     validation rules (0201, 0211)
 #
 # Dependencies:
 #   - bash 4.0+
@@ -40,6 +44,18 @@ readonly PROJECT_ROOT="$(cd "${COMMON_LIB_DIR}/.." && pwd)"
 readonly BACKUP_DIR="${PROJECT_ROOT}/backup"
 readonly LOG_DIR="${PROJECT_ROOT}/logs"
 readonly TIMESTAMP="$(date +%Y%m%d_%H%M%S)"
+# SDN backup taken by 0102 before the first install. Its .env is the one used
+# for the install; restore / destroy paths (0102, 0201, 01, 99) read it
+# instead of ./.env.
+readonly MSL_SDN_BACKUP_DIR="${PROJECT_ROOT}/sdn_backup"
+readonly MSL_SDN_BACKUP_ENV="${MSL_SDN_BACKUP_DIR}/.env"
+# Format version of the .env written by 00 (ENV_VERSION). A .env or an install
+# (sdn_backup/.env) of another version is refused: no backward compatibility.
+# lib/netconfig/items.py ENV_VERSION must have the same value.
+readonly MSL_ENV_VERSION="2"
+# Record of the VPN server created by 02 (VMID=<id> and VPN_TYPE=<type>; a
+# single number is the former format of a Pritunl VM). See vpn_record_read.
+readonly MSL_VPN_RECORD_FILE="${PROJECT_ROOT}/.last_created_vmid"
 
 # Create required directories
 mkdir -p "${BACKUP_DIR}" "${LOG_DIR}"
@@ -108,6 +124,309 @@ msg_printf() {
     fi
 }
 
+#=============================================================================
+# Function: msl_env_file_value
+# Description: Print the value of KEY in a .env file without sourcing it (the
+#              last KEY=VALUE line; empty if there is none).
+# Usage: msl_env_file_value <file> <KEY>
+#=============================================================================
+msl_env_file_value() {
+    sed -n "s/^${2}=//p" "$1" | tail -n 1
+}
+
+#=============================================================================
+# Function: msl_require_env_version
+# Description: Exit with an error if the .env was made by an older version of
+#              00_configNetwork.sh (ENV_VERSION is not MSL_ENV_VERSION). A
+#              missing file passes: the callers check it with their own message.
+# Usage: msl_require_env_version <.env file>
+# Main commands/functions used:
+#   - msl_env_file_value, msg_printf (MSG_ENV_VERSION_OLD_ENV)
+#=============================================================================
+msl_require_env_version() {
+    local file="$1"
+    local version
+    [[ -f "$file" ]] || return 0
+    version="$(msl_env_file_value "$file" ENV_VERSION)"
+    if [[ "$version" != "$MSL_ENV_VERSION" ]]; then
+        log_error "${file}: ENV_VERSION is '${version}', not ${MSL_ENV_VERSION} (made by an older version of 00_configNetwork.sh)"
+        echo "[ERROR] $(msg_printf ENV_VERSION_OLD_ENV "$MSL_ENV_VERSION")" >&2
+        exit 1
+    fi
+}
+
+#=============================================================================
+# Function: msl_require_current_install
+# Description: Exit with an error, before changing anything, if MSL Setup was
+#              installed from this directory by an older version: the SDN
+#              backup is complete but has no .env, or its .env has another
+#              ENV_VERSION. Such an install must be uninstalled with the version
+#              used for it (no backward compatibility). Passes when nothing is
+#              installed.
+# Usage: msl_require_current_install
+# Main commands/functions used:
+#   - msl_env_file_value, msg_printf (MSG_SDN_BACKUP_ENV_MISSING,
+#     MSG_ENV_VERSION_OLD_INSTALL)
+#=============================================================================
+msl_require_current_install() {
+    local version
+    [[ -f "${MSL_SDN_BACKUP_DIR}/.backup_complete" ]] || return 0
+    if [[ ! -f "$MSL_SDN_BACKUP_ENV" ]]; then
+        log_error "Backup exists but ${MSL_SDN_BACKUP_ENV} is missing (installed by an older version, or the backup is broken)"
+        echo "[ERROR] $(msg_printf SDN_BACKUP_ENV_MISSING)" >&2
+        exit 1
+    fi
+    version="$(msl_env_file_value "$MSL_SDN_BACKUP_ENV" ENV_VERSION)"
+    if [[ "$version" != "$MSL_ENV_VERSION" ]]; then
+        log_error "${MSL_SDN_BACKUP_ENV}: ENV_VERSION is '${version}', not ${MSL_ENV_VERSION} (installed by an older version)"
+        echo "[ERROR] $(msg_printf ENV_VERSION_OLD_INSTALL)" >&2
+        exit 1
+    fi
+}
+
+#=============================================================================
+# Function: vpn_record_read
+# Description: Read the record of the VPN server created by 02 into
+#              VPN_RECORD_VMID and VPN_RECORD_TYPE (pritunl | netbird).
+#              Returns 1 if there is no record. A single number (the format of
+#              the former versions) is a Pritunl VM. The file is not sourced.
+#              Exits with an error if the record is broken.
+# Usage: if vpn_record_read; then ... "$VPN_RECORD_VMID" ...; fi
+# Main commands/functions used:
+#   - msg_printf (MSG_VPN_RECORD_INVALID)
+#=============================================================================
+vpn_record_read() {
+    local content line
+    VPN_RECORD_VMID=""
+    VPN_RECORD_TYPE=""
+    [[ -f "$MSL_VPN_RECORD_FILE" ]] || return 1
+    content="$(<"$MSL_VPN_RECORD_FILE")"
+    if [[ "$content" =~ ^[[:space:]]*([0-9]+)[[:space:]]*$ ]]; then
+        VPN_RECORD_VMID="${BASH_REMATCH[1]}"
+        VPN_RECORD_TYPE="pritunl"
+    else
+        while IFS= read -r line; do
+            case "$line" in
+                VMID=*) VPN_RECORD_VMID="${line#VMID=}" ;;
+                VPN_TYPE=*) VPN_RECORD_TYPE="${line#VPN_TYPE=}" ;;
+            esac
+        done <<< "$content"
+    fi
+    if [[ ! "$VPN_RECORD_VMID" =~ ^[0-9]+$ || ! "$VPN_RECORD_TYPE" =~ ^(pritunl|netbird)$ ]]; then
+        log_error "Invalid VPN server record ${MSL_VPN_RECORD_FILE}: $(tr '\n' ' ' <<< "$content")"
+        echo "[ERROR] $(msg_printf VPN_RECORD_INVALID "$MSL_VPN_RECORD_FILE")" >&2
+        exit 1
+    fi
+    return 0
+}
+
+#=============================================================================
+# Function: vpn_record_write
+# Description: Record the VPN server created by 02 (written right after the
+#              creation, so that a later run or 99 can remove it even if 02
+#              stops halfway).
+# Usage: vpn_record_write <pritunl|netbird> <vmid>
+#=============================================================================
+vpn_record_write() {
+    printf 'VMID=%s\nVPN_TYPE=%s\n' "$2" "$1" > "$MSL_VPN_RECORD_FILE"
+    log_info "Recorded VPN server: VMID=$2 VPN_TYPE=$1 (${MSL_VPN_RECORD_FILE})"
+}
+
+#=============================================================================
+# Function: vpn_record_remove
+# Description: Delete the record of the VPN server (after it was removed).
+#=============================================================================
+vpn_record_remove() {
+    rm -f "$MSL_VPN_RECORD_FILE"
+}
+
+#=============================================================================
+# Function: vpn_server_node
+# Description: Print the node of the VPN server <vmid> of <type> (pritunl:
+#              a VM, netbird: a CT) in the cluster, or nothing when it does
+#              not exist. pct / qm see the guests of this node only: a guest
+#              moved to another node (by hand or by HA) looks absent to them
+#              (REVIEW_NOTES F-37). Dies if the inventory cannot be read.
+# Main commands/functions used:
+#   - pvesh get /cluster/resources --type vm, jq
+#=============================================================================
+vpn_server_node() {
+    local vmid="$1" type="$2" guest_type inventory
+    case "$type" in
+        pritunl) guest_type="qemu" ;;
+        netbird) guest_type="lxc" ;;
+        *) die "vpn_server_node: unknown VPN server type: ${type}" ;;
+    esac
+    inventory="$(pvesh get /cluster/resources --type vm --output-format json 2>/dev/null)" \
+        || die "Failed to get the cluster-wide VM/CT inventory (pvesh get /cluster/resources)"
+    jq -r --arg id "$vmid" --arg t "$guest_type" \
+        '.[] | select((.vmid | tostring) == $id and .type == $t) | .node' <<<"$inventory" | head -n 1
+}
+
+#=============================================================================
+# Function: vpn_server_require_local
+# Description: Stop (nothing changed) when the VPN server <vmid> of <type> is
+#              on another node of the cluster: removing the record there would
+#              leave it running (99), or create a second server with the same
+#              address (02). The user moves it back first (REVIEW_NOTES F-37).
+#              Nothing to check when it does not exist.
+# Main commands/functions used:
+#   - vpn_server_node, hostname
+#=============================================================================
+vpn_server_require_local() {
+    local vmid="$1" type="$2" node local_node cmd
+    node="$(vpn_server_node "$vmid" "$type")"
+    local_node="$(hostname)"
+    if [[ -n "$node" && "$node" != "$local_node" ]]; then
+        if [[ "$type" == "netbird" ]]; then
+            cmd="pct migrate ${vmid} ${local_node} --restart"
+        else
+            cmd="qm migrate ${vmid} ${local_node} --online"
+        fi
+        msg_printf VPN_SERVER_OTHER_NODE "$vmid" "$node" "$local_node" "$node" "$cmd" >&2
+        die "The VPN server ${vmid} (${type}) is on node ${node}, not on ${local_node}; nothing changed"
+    fi
+}
+
+#=============================================================================
+# Function: vpn_server_macs
+# Description: Print the MAC addresses (lower case) of the network devices of
+#              the VPN server <vmid> of <type> on this node (pritunl: qm,
+#              netbird: pct). Nothing when it does not exist. Read before the
+#              guest is destroyed (REVIEW_NOTES F-40).
+# Main commands/functions used:
+#   - qm config / pct config
+#=============================================================================
+vpn_server_macs() {
+    local vmid="$1" type="$2" cmd
+    case "$type" in
+        pritunl) cmd="qm" ;;
+        netbird) cmd="pct" ;;
+        *) die "vpn_server_macs: unknown VPN server type: ${type}" ;;
+    esac
+    # qm: net0: virtio=BC:24:11:..,bridge=..  pct: net0: name=eth0,..,hwaddr=BC:24:11:..
+    "$cmd" config "$vmid" 2>/dev/null | grep -E '^net[0-9]+:' \
+        | grep -oiE '([0-9a-f]{2}:){5}[0-9a-f]{2}' | tr 'A-F' 'a-f' | sort -u || true
+}
+
+#=============================================================================
+# Function: neigh_remove_by_macs
+# Description: Delete the neighbor (ARP / NDP) entries of this node that point
+#              to the given MAC addresses (a destroyed guest). A STALE entry is
+#              not garbage-collected while the table is small (gc_thresh1), and
+#              00 takes it for an existing network (REVIEW_NOTES F-40).
+#              A failure is logged and ignored.
+# Main commands/functions used:
+#   - ip neigh show / ip neigh del
+#=============================================================================
+neigh_remove_by_macs() {
+    local mac addr dev
+    for mac in "$@"; do
+        while read -r addr dev; do
+            if ip neigh del "$addr" dev "$dev" 2>/dev/null; then
+                log_info "Removed neighbor entry ${addr} on ${dev} (${mac})"
+            else
+                log_warn "Failed to remove neighbor entry ${addr} on ${dev} (${mac})"
+            fi
+        done < <(ip neigh show 2>/dev/null | awk -v m="$mac" '
+            { d = ""; l = ""
+              for (i = 1; i < NF; i++) { if ($i == "dev") d = $(i+1); if ($i == "lladdr") l = tolower($(i+1)) }
+              if (l == m && d != "") print $1, d }')
+    done
+}
+
+#=============================================================================
+# ICMP validation rules of 0102 (disabled; enabled only while 0201 / 0211
+# check the reachability from the VPN server, then disabled again). The
+# comments are fixed identifiers (restore matches them; CLAUDE.md 4.3).
+#=============================================================================
+readonly ICMP_RULE_COMMENT1_FIXED="MSLSetup ICMP Prtn VPNDMZ GW"
+readonly ICMP_RULE_COMMENT2_FIXED="MSLSetup ICMP Prtn DEVPJS"
+readonly ICMP_RULE_COMMENT3_FIXED="MSLSetup ICMP Prtn MAINLAN ANY"
+
+################################################################################
+# Function: find_rule_pos_by_comment
+# Description: Find the datacenter firewall rule position by its comment.
+#
+# Main commands/functions used:
+#   - pvesh: Query datacenter firewall rules
+#   - jq: JSON filtering
+################################################################################
+find_rule_pos_by_comment() {
+    local comment="$1"
+    pvesh get "/cluster/firewall/rules" --output-format json 2>/dev/null \
+        | jq -r --arg c "$comment" '.[] | select(.comment == $c) | .pos' \
+        | head -n 1
+}
+
+################################################################################
+# Function: enable_icmp_rule_by_comment
+# Description: Enable a datacenter firewall ICMP rule by comment (no-op if missing)
+#
+# Main commands/functions used:
+#   - pvesh set: Toggle rule enable flag
+################################################################################
+enable_icmp_rule_by_comment() {
+    local comment="$1"
+    local desc="$2"
+
+    if [[ -z "$comment" ]]; then
+        log_warn "ICMP rule comment missing for ${desc}; skipping enable"
+        printf "$MSG_ICMP_ENABLE_SKIP\n" "${desc:-unknown}"
+        return 0
+    fi
+
+    local rule_id
+    rule_id=$(find_rule_pos_by_comment "$comment")
+    if [[ -z "$rule_id" ]]; then
+        log_warn "ICMP rule not found for comment ${comment}; skipping enable"
+        printf "$MSG_ICMP_ENABLE_SKIP\n" "$comment"
+        return 0
+    fi
+
+    if pvesh set "/cluster/firewall/rules/${rule_id}" -enable 1 2>&1; then
+        log_info "Enabled ICMP rule comment=${comment} (pos=${rule_id}) (${desc})"
+        printf "$MSG_ICMP_ENABLE_OK\n" "$rule_id"
+    else
+        log_warn "Failed to enable ICMP rule comment=${comment} (pos=${rule_id}) (${desc})"
+        printf "$MSG_ICMP_ENABLE_FAIL\n" "$rule_id"
+    fi
+}
+
+################################################################################
+# Function: disable_icmp_rule_by_comment
+# Description: Disable a datacenter firewall ICMP rule by comment (no-op if missing)
+#
+# Main commands/functions used:
+#   - pvesh set: Toggle rule enable flag
+################################################################################
+disable_icmp_rule_by_comment() {
+    local comment="$1"
+    local desc="$2"
+
+    if [[ -z "$comment" ]]; then
+        log_warn "ICMP rule comment missing for ${desc}; skipping disable"
+        printf "$MSG_ICMP_DISABLE_SKIP\n" "${desc:-unknown}"
+        return 0
+    fi
+
+    local rule_id
+    rule_id=$(find_rule_pos_by_comment "$comment")
+    if [[ -z "$rule_id" ]]; then
+        log_warn "ICMP rule not found for comment ${comment}; skipping disable"
+        printf "$MSG_ICMP_DISABLE_SKIP\n" "$comment"
+        return 0
+    fi
+
+    if pvesh set "/cluster/firewall/rules/${rule_id}" -enable 0 2>&1; then
+        log_info "Disabled ICMP rule comment=${comment} (pos=${rule_id}) (${desc})"
+        printf "$MSG_ICMP_DISABLE_OK\n" "$rule_id"
+    else
+        log_warn "Failed to disable ICMP rule comment=${comment} (pos=${rule_id}) (${desc})"
+        printf "$MSG_ICMP_DISABLE_FAIL\n" "$rule_id"
+    fi
+}
+
 log_info() {
     local message="$1"
     local flag="${2:-}"
@@ -152,23 +471,6 @@ die() {
     exit "${exit_code}"
 }
 
-backup_file() {
-    local file_path="$1"
-    if [[ ! -f "${file_path}" ]]; then
-        log_warn "File does not exist, skipping backup: ${file_path}"
-        return 0
-    fi
-    local filename=$(basename "${file_path}")
-    local backup_path="${BACKUP_DIR}/${filename}.${TIMESTAMP}.bak"
-    if cp -p "${file_path}" "${backup_path}"; then
-        log_info "Backed up: ${file_path} -> ${backup_path}"
-        return 0
-    else
-        log_error "Failed to backup: ${file_path}"
-        return 1
-    fi
-}
-
 validate_ip() {
     local ip="$1"
     local stat=1
@@ -179,22 +481,6 @@ validate_ip() {
         stat=$?
     fi
     return $stat
-}
-
-validate_cidr() {
-    local cidr="$1"
-    if [[ ! $cidr =~ ^([0-9\.]+)/([0-9]+)$ ]]; then
-        return 1
-    fi
-    local ip="${BASH_REMATCH[1]}"
-    local prefix="${BASH_REMATCH[2]}"
-    if ! validate_ip "${ip}"; then
-        return 1
-    fi
-    if [[ ${prefix} -lt 0 || ${prefix} -gt 32 ]]; then
-        return 1
-    fi
-    return 0
 }
 
 validate_private_ip() {
@@ -377,32 +663,29 @@ int_to_ipv4() {
 # Function: calculate_project_dhcp_range
 # Description: Calculate DHCP range as host-min to (host-max - 2) for CIDR
 # Main commands/functions used:
-#   - ipcalc: Get host range from CIDR
-#   - ipv4_to_int/int_to_ipv4: Adjust end address by 2
+#   - ipv4_to_int/int_to_ipv4: Host range from the network address and prefix
 ################################################################################
 calculate_project_dhcp_range() {
     local cidr="$1"
-    local calc_out host_min host_max
-    local start_int end_int
+    local prefix="${cidr#*/}"
+    local size start_int end_int
 
-    calc_out=$(ipcalc "$cidr" 2>/dev/null || true)
-    host_min=$(printf '%s\n' "$calc_out" | awk '/^HostMin:/ {print $2; exit}')
-    host_max=$(printf '%s\n' "$calc_out" | awk '/^HostMax:/ {print $2; exit}')
-
-    if [[ -z "$host_min" || -z "$host_max" ]]; then
+    if [[ "$cidr" != */* || ! "$prefix" =~ ^([0-9]|[12][0-9]|3[0-2])$ ]]; then
         log_error "Unable to calculate host range from CIDR: $cidr"
         return 1
     fi
 
-    start_int=$(ipv4_to_int "$host_min")
-    end_int=$(( $(ipv4_to_int "$host_max") - 2 ))
+    # Host-min = network + 1, host-max = broadcast - 1
+    size=$(( 1 << (32 - prefix) ))
+    start_int=$(( ($(ipv4_to_int "${cidr%/*}") & ~(size - 1)) + 1 ))
+    end_int=$(( start_int + size - 3 - 2 ))
 
     if (( end_int < start_int )); then
         log_error "Calculated DHCP range is invalid for CIDR: $cidr"
         return 1
     fi
 
-    printf '%s-%s\n' "$host_min" "$(int_to_ipv4 "$end_int")"
+    printf '%s-%s\n' "$(int_to_ipv4 "$start_int")" "$(int_to_ipv4 "$end_int")"
 }
 
 ################################################################################
@@ -442,55 +725,11 @@ set_vnet_subnet_dhcp_range() {
 }
 
 ################################################################################
-# Function: clear_vnet_subnet_dhcp_ranges
-# Description: Clear all dhcp-range settings for all subnets in a VNet
-# Main commands/functions used:
-#   - pvesh get/set: Enumerate subnets and remove dhcp-range property
-#   - jq: Parse subnet list
-################################################################################
-clear_vnet_subnet_dhcp_ranges() {
-    local vnet="$1"
-    local subnet subnet_id
-    local subnets
-
-    subnets=$(pvesh get "/cluster/sdn/vnets/${vnet}/subnets" --output-format json 2>/dev/null | jq -r '.[].subnet' 2>/dev/null || true)
-    [[ -n "$subnets" ]] || return 0
-
-    while IFS= read -r subnet; do
-        [[ -n "$subnet" ]] || continue
-        subnet_id="${subnet//\//%2F}"
-
-        if pvesh set "/cluster/sdn/vnets/${vnet}/subnets/${subnet_id}" -delete dhcp-range >/dev/null 2>&1; then
-            log_info "Cleared dhcp-range on ${vnet}/${subnet}"
-        else
-            log_warn "Failed to clear dhcp-range on ${vnet}/${subnet}; continuing"
-        fi
-    done <<< "$subnets"
-}
-
-################################################################################
-# Function: clear_project_vnet_dhcp_ranges
-# Description: Clear dhcp-range settings from all vnetpjXX subnets
-# Main commands/functions used:
-#   - pvesh get: Enumerate VNets
-#   - jq/grep: Filter vnetpjXX entries
-################################################################################
-clear_project_vnet_dhcp_ranges() {
-    local vnets
-    local vnet
-
-    vnets=$(pvesh get /cluster/sdn/vnets --output-format json 2>/dev/null | jq -r '.[].vnet' 2>/dev/null || true)
-    [[ -n "$vnets" ]] || return 0
-
-    while IFS= read -r vnet; do
-        [[ "$vnet" =~ ^vnetpj[0-9]{2}$ ]] || continue
-        clear_vnet_subnet_dhcp_ranges "$vnet"
-    done <<< "$vnets"
-}
-
-################################################################################
 # Function: persist_project_gateway_hooks
-# Description: Ensure per-project gateway hooks exist via if-up/if-down scripts
+# Description: Ensure per-project gateway hooks exist via if-up/if-down scripts.
+#              After the MSL interfaces are handled, the hooks call the user
+#              hook /etc/pve/mslsetup/msl-gw-hook.local.sh (master on if-up,
+#              stop on if-down) if it exists.
 # Main commands/functions used:
 #   - cat/printf: Generate hook scripts for vnetpjXX interfaces
 ################################################################################
@@ -581,6 +820,14 @@ EOF
         ;;
 esac
 
+# User hook (not overwritten by MSL Setup). pmxcfs cannot hold the exec bit,
+# so run it via bash. Failures and timeouts are logged and ignored.
+GW_HOOK_LOCAL="/etc/pve/mslsetup/msl-gw-hook.local.sh"
+if [[ -f "$GW_HOOK_LOCAL" ]]; then
+    timeout 30 bash "$GW_HOOK_LOCAL" master "${IFACE:-}" \
+        || logger -t mslsetup-vxlan-gw "msl-gw-hook.local.sh failed or timed out (ignored): action=master iface=${IFACE:-}"
+fi
+
 exit 0
 EOF
 
@@ -589,6 +836,14 @@ EOF
         exit 0
         ;;
 esac
+
+# User hook (not overwritten by MSL Setup). pmxcfs cannot hold the exec bit,
+# so run it via bash. Failures and timeouts are logged and ignored.
+GW_HOOK_LOCAL="/etc/pve/mslsetup/msl-gw-hook.local.sh"
+if [[ -f "$GW_HOOK_LOCAL" ]]; then
+    timeout 30 bash "$GW_HOOK_LOCAL" stop "${IFACE:-}" \
+        || logger -t mslsetup-vxlan-gw "msl-gw-hook.local.sh failed or timed out (ignored): action=stop iface=${IFACE:-}"
+fi
 
 exit 0
 EOF
