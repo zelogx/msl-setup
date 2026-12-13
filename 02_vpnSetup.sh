@@ -20,11 +20,15 @@
 #   - 0211_createNetBirdCT.sh (NetBird)
 #
 # Usage:
-#   ./02_vpnSetup.sh [en|jp] [--destroy]
+#   ./02_vpnSetup.sh [en|jp] [--destroy] [--no-restore]
 #     --destroy: remove the VPN server made by 02 (the record
 #                .last_created_vmid: 0201 --destroy or 0211 --destroy) after a
 #                confirmation, and nothing else (no .env needed, no probe;
-#                nb_cert_backup/ is kept for the next run, 99 removes it)
+#                nb_cert_backup/ and nb_data_backup/ are kept for the next
+#                run, 99 removes them)
+#     --no-restore: NetBird: create a new server without restoring the data
+#                saved from the previous CT (nb_data_backup/, REVIEW_NOTES
+#                F-56); the saved data is kept
 #
 # Notes:
 #   - Executes sub-scripts sequentially
@@ -40,6 +44,9 @@
 #     the owner's e-mail are asked first (or taken from MSL_NB_DOMAIN,
 #     MSL_DUCKDNS_TOKEN, MSL_NB_IPV4_INBOUND=yes|no, MSL_NB_OWNER_EMAIL). They
 #     are not saved; the token is kept in a shell variable only (never logged).
+#     The allowed countries of the access guard are not asked: the time zone
+#     of this host, or MSL_NB_COUNTRIES ("JP,PH", or none: no country
+#     restriction).
 ################################################################################
 
 set -euo pipefail
@@ -52,18 +59,21 @@ source "$SCRIPT_DIR/lib/common.sh"
 source "$SCRIPT_DIR/lib/probe.sh"
 source "$SCRIPT_DIR/lib/router_prompt.sh"
 
-# Parse arguments: [en|jp] [--destroy], in any order (default: en)
+# Parse arguments: [en|jp] [--destroy] [--no-restore], in any order (default: en)
 LANG_ARG="en"
 DESTROY_ONLY=false
+NO_RESTORE=""
 for arg in "$@"; do
     case "$arg" in
         en|jp) LANG_ARG="$arg" ;;
         --destroy) DESTROY_ONLY=true ;;
+        --no-restore) NO_RESTORE=1 ;;
         *)
-            echo "Usage: $0 [en|jp] [--destroy]"
+            echo "Usage: $0 [en|jp] [--destroy] [--no-restore]"
             echo "  en: English (default)"
             echo "  jp: Japanese"
             echo "  --destroy: remove the VPN server (Pritunl VM or NetBird CT) made by this script"
+            echo "  --no-restore: NetBird: create a new server without restoring the saved data (nb_data_backup/)"
             exit 1
             ;;
     esac
@@ -141,6 +151,7 @@ NB_DUCKDNS_TOKEN=""
 NB_CLOUDFLARE_TOKEN=""
 NB_CERT_FILE=""
 NB_KEY_FILE=""
+NB_COUNTRIES=""
 # A certificate given by the user (manual) that expires within this many days
 # gets a warning
 readonly NB_CERT_WARN_DAYS=30
@@ -343,8 +354,14 @@ nb_read_inputs() {
         [[ -z "$from_env" ]] || exit 1
     done
     NB_OWNER_EMAIL="$v"
+    # Allowed countries of the access guard (not asked; REVIEW_NOTES F-45):
+    # MSL_NB_COUNTRIES or, when empty, decided by 0212 from the time zone
+    if ! NB_COUNTRIES="$(nb_countries_normalize "${MSL_NB_COUNTRIES:-}")"; then
+        msg_printf NB_COUNTRIES_INVALID "${MSL_NB_COUNTRIES:-}" >&2
+        exit 1
+    fi
     # The tokens are not logged
-    log_info "NetBird settings: domain ${NB_DOMAIN}, certificate ${NB_CERT_MODE}, incoming IPv4 ${NB_IPV4_INBOUND}, owner ${NB_OWNER_EMAIL}"
+    log_info "NetBird settings: domain ${NB_DOMAIN}, certificate ${NB_CERT_MODE}, incoming IPv4 ${NB_IPV4_INBOUND}, owner ${NB_OWNER_EMAIL}, countries ${NB_COUNTRIES:-(time zone)}"
 }
 
 ################################################################################
@@ -361,10 +378,39 @@ nb_ct_global_ipv6() {
 }
 
 ################################################################################
+# Function: nb_print_guard
+# Description: The allowed countries of the access guard and how they were
+#              decided (/etc/msl-netbird/guard.conf of the CT $1; REVIEW_NOTES
+#              F-45), with the command to add a country
+################################################################################
+nb_print_guard() {
+    local conf filter countries src how
+    conf="$(pct exec "$1" -- cat /etc/msl-netbird/guard.conf 2>/dev/null || true)"
+    filter="$(sed -n 's/^FILTER=//p' <<<"$conf")"
+    countries="$(sed -n 's/^COUNTRIES=//p' <<<"$conf")"
+    src="$(sed -n 's/^SOURCE=//p' <<<"$conf")"
+    case "$src" in
+        env) how="$MSG_NB_GUARD_SRC_ENV" ;;
+        restored) how="$MSG_NB_GUARD_SRC_RESTORED" ;;
+        timezone\ *) how="$(msg_printf NB_GUARD_SRC_TIMEZONE "${src#timezone }")" ;;
+        ipv4\ *|ipv6\ *) how="$(msg_printf NB_GUARD_SRC_ADDRESS "${src#* }")" ;;
+        *) how="$src" ;;
+    esac
+    if [[ "$filter" == "on" ]]; then
+        msg_printf NB_DONE_GUARD "$countries" "$how"
+    elif [[ "$src" == "none" ]]; then
+        echo "$MSG_NB_DONE_GUARD_UNDECIDED"
+    elif [[ -n "$conf" ]]; then
+        msg_printf NB_DONE_GUARD_OFF "$how"
+    fi
+}
+
+################################################################################
 # Function: nb_print_done
 # Description: Final guidance of NetBird (NetBird plan D-7 / D-26): the
 #              dashboard, where the credentials are, the LAN access without
-#              hairpin NAT, and the incoming IPv6 with DS-Lite
+#              hairpin NAT, the allowed countries, and the incoming IPv6 with
+#              DS-Lite
 ################################################################################
 nb_print_done() {
     local ctid port udp_port pt_ig_ip
@@ -377,6 +423,8 @@ nb_print_done() {
     msg_printf NB_DONE "$NB_DOMAIN" "$port" "$ctid" "$ctid"
     echo ""
     msg_printf NB_DONE_LAN "$NB_DOMAIN" "$NB_DOMAIN" "$pt_ig_ip" "$pt_ig_ip" "$NB_DOMAIN" "$NB_DOMAIN"
+    echo ""
+    nb_print_guard "$ctid"
     if [[ "$NB_CERT_MODE" == "manual" ]]; then
         echo ""
         msg_printf NB_DONE_MANUAL_CERT "$(openssl x509 -in "$NB_CERT_FILE" -noout -enddate | cut -d= -f2)" "$ctid"
@@ -467,7 +515,8 @@ if [[ "$vpn_type" == "netbird" ]]; then
     if ! MSL_NB_DOMAIN="$NB_DOMAIN" MSL_NB_CERT_MODE="$NB_CERT_MODE" MSL_DUCKDNS_TOKEN="$NB_DUCKDNS_TOKEN" \
             MSL_CLOUDFLARE_TOKEN="$NB_CLOUDFLARE_TOKEN" MSL_NB_CERT_FILE="$NB_CERT_FILE" \
             MSL_NB_KEY_FILE="$NB_KEY_FILE" MSL_NB_IPV4_INBOUND="$NB_IPV4_INBOUND" \
-            MSL_NB_OWNER_EMAIL="$NB_OWNER_EMAIL" ./0212_configureNetBird.sh "$LANG_ARG"; then
+            MSL_NB_OWNER_EMAIL="$NB_OWNER_EMAIL" MSL_NB_NO_RESTORE="$NO_RESTORE" MSL_NB_COUNTRIES="$NB_COUNTRIES" \
+            ./0212_configureNetBird.sh "$LANG_ARG"; then
         if [[ "$LANG_ARG" == "jp" ]]; then
             echo ""
             echo "エラー: NetBird の設定が失敗しました"

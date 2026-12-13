@@ -45,6 +45,7 @@ MSG_UNINSTALL_STARTING="アンインストール処理を開始します..."
 MSG_UNINSTALL_STEP1="ステップ1: RBAC設定を削除しています..."
 MSG_UNINSTALL_STEP2="ステップ2: VPN サーバー（Pritunl VM / NetBird の CT）を破棄しています..."
 MSG_UNINSTALL_CERT_BACKUP_REMOVED="保存していた NetBird の証明書（nb_cert_backup/）を削除しました。"
+MSG_UNINSTALL_DATA_BACKUP_REMOVED="退避していた NetBird のデータ（nb_data_backup/）を削除しました。"
 MSG_UNINSTALL_STEP3="ステップ3: クラスタ設定を復元しています..."
 MSG_UNINSTALL_STEP4="ステップ4: ネットワーク設定を復元しています..."
 MSG_UNINSTALL_STEP5="ステップ5: ネットワーク図（SVG とノードのメモ）を削除しています..."
@@ -435,12 +436,18 @@ MSG_NB_IPV4_INBOUND_INFO="お使いのインターネット回線は、IPv4 で�
 MSG_NB_IPV4_INBOUND_PROMPT="IPv4 で着信を受けられますか？ [y/n]: "
 MSG_NB_EMAIL_PROMPT="NetBird の管理者（owner）のメールアドレス（ログインに使います）: "
 MSG_NB_EMAIL_INVALID="メールアドレスが正しくありません: %s"
+MSG_NB_COUNTRIES_INVALID="MSL_NB_COUNTRIES は、2 文字の国コードをカンマで区切ったもの（例: JP,PH）か none にしてください: %s"
 MSG_NB_INPUT_NO_TTY="%s が必要です。端末で実行するか、%s を設定してください。"
 MSG_NB_PREV_PRITUNL_DESTROY="前回の VPN サーバーは Pritunl VM（VMID %s）です。先に削除します..."
 MSG_NB_PREV_NETBIRD_DESTROY="前回の VPN サーバーは NetBird の CT（CTID %s）です。先に削除します..."
 MSG_NB_CT_TITLE="NetBird の CT の作成"
 MSG_NB_CT_PREV_FOUND="前回の NetBird の CT（CTID %s）を削除しています..."
 MSG_NB_CT_REMOVED="前回の NetBird の CT を削除しました。"
+# NetBird のデータの退避（REVIEW_NOTES F-56）
+MSG_NB_DATA_SAVED="NetBird のデータ（利用者と端末の登録）を %s に退避しました。
+  同じ設定で ./02_vpnSetup.sh を実行すると戻します。./99_uninstall.sh で削除されます。"
+MSG_NB_DATA_NOT_SAVED_INCOMPLETE="CT %s は構築が終わっていないため、データを退避しません（nb_data_backup/ にある前回の退避は残します）。"
+MSG_NB_DATA_BACKUP_FAILED="エラー: CT %s の NetBird のデータを退避できませんでした。CT は削除していません。ログを確認してください: %s"
 MSG_NB_CT_NONE="削除する NetBird の CT はありません。"
 MSG_NB_CT_RECORD_OTHER="記録されている VPN サーバー（VMID %s）は %s のサーバーで、NetBird の CT ではありません。触りません。"
 MSG_NB_STORAGE_LABEL_TEMPLATE="CT のテンプレート（vztmpl）"
@@ -481,7 +488,7 @@ API を開けるので、このままではインターネットに公開され�
 
 # NetBird の設定（0212_configureNetBird.sh）
 MSG_NB_CFG_TITLE="NetBird の設定"
-MSG_NB_CFG_PREPARE="CT を準備しています（パッケージ、トークンまたは証明書）..."
+MSG_NB_CFG_PREPARE="CT を準備しています（OS の更新とパッケージで数分。トークンまたは証明書）..."
 MSG_NB_CFG_PUBLIC_IP="公開 IPv4: %s（%s が判定）"
 MSG_NB_CFG_PUBLIC_IP_NOT_GLOBAL="%s が判定した公開 IPv4（%s）は、公開アドレスではありません。
 CT のネットワークを確かめてから、./02_vpnSetup.sh を実行し直してください。"
@@ -492,6 +499,13 @@ MSG_NB_CFG_STEP_FAILED="NetBird の CT で、ステップ '%s' が失敗しま�
 MSG_NB_CFG_DOCKER="CT に Docker を入れています..."
 MSG_NB_CFG_SERVER="NetBird のサーバーを準備しています（getting-started.sh。イメージの取得で数分かかります）..."
 MSG_NB_CFG_API="NetBird を初期化しています（owner、グループ、ネットワーク、ポリシー）..."
+MSG_NB_CFG_RESTORE="退避した NetBird のデータ（利用者、端末、グループ、ネットワーク、ポリシー）を戻しています..."
+MSG_NB_RESTORE_YES="同じ設定で退避した NetBird のデータがあるので、戻します（%s）。"
+MSG_NB_RESTORE_MISMATCH="%s の NetBird のデータは戻しません。次の設定が、退避したときと違います: %s
+  新しく NetBird のサーバーを作ります（利用者と端末の再登録が必要です）。退避は残します。"
+MSG_NB_RESTORE_SKIPPED_OPTION="オプション --no-restore により、%s の NetBird のデータは戻さず、新しく NetBird のサーバーを作ります。退避は残します。"
+MSG_NB_RESTORE_FAILED="エラー: データの復元に失敗しました。以前のデータは %s/ に残っています。
+戻さずに新しく作り直す場合（利用者と端末の再登録が必要です）は、次を実行してください: ./02_vpnSetup.sh --no-restore"
 MSG_NB_CFG_CERT="証明書を用意しています（保存した証明書の期限が十分なら再利用、なければ Let's Encrypt から取得。1〜2 分）..."
 MSG_NB_CFG_DNS_CHECK_CUSTOM="%s と admin.%s の DNS のレコードを、ネームサーバーで確認しています..."
 MSG_NB_CFG_DNS_AAAA_WAIT="今、DNS のサービスで %s と admin.%s の AAAA を %s にしてください（DNS only）。
@@ -506,9 +520,16 @@ MSG_NB_CFG_DASHBOARD_FAILED="このホストから %s（%s 経由）のダッシ
 CT の Nginx を確認してください: pct enter <CTID> の後、systemctl status nginx と nginx -t。"
 MSG_NB_CFG_ROUTING_PEER="ルーティングピア（CT の中の NetBird のクライアント）を登録しています..."
 MSG_NB_CFG_ADMIN_USER="CT の SSH のログイン（ユーザー msladmin）を設定しています..."
+MSG_NB_CFG_PORT_CHECK="インターネット側からの TCP のポートフォワードを確認しています（probe サーバー）..."
+MSG_NB_CFG_GUARD="アクセスガード（許可する国と、ログインの失敗が続く接続元の締め出し）を設定しています（RIR の国のデータ、約 50 MB を取得します）..."
+MSG_NB_CFG_REBOOT="CT を再起動しています（OS の更新を反映し、NetBird が自動で起動することを確かめます）..."
 MSG_NB_CFG_CHECKS="NetBird の設定を確認しています..."
-MSG_NB_CFG_NOTES="構成、初期のクレデンシャル（NetBird の owner、SSH）、更新の手順を CT %s の notes に書きました。"
+# 公式サイトの運用ガイド（元原稿は docs/OPERATION_GUIDE_jp.md）。NetBird 版は 5 章
+MSG_NB_GUIDE_URL="https://www.zelogx.com/ja/documents/operation-guide/"
+MSG_NB_CFG_NOTES="構成と初期のクレデンシャル（NetBird の owner、SSH）を CT %s の notes に書きました。運用の手順は運用ガイド（5 章）にあります: ${MSG_NB_GUIDE_URL}"
 MSG_NB_CFG_DONE="%s の NetBird のサーバーの準備ができました。"
+MSG_NB_CFG_DONE_RESTORED="NetBird のデータを %s から戻しました。利用者と端末は以前のままです。"
+MSG_NB_CFG_DONE_NO_RESTORE="注意: %s の退避は使っていません。もう一度 ./02_vpnSetup.sh を実行すると、この新しいサーバーのデータでその退避を置き換えます。"
 # CT の notes の部品（lib/netbird_ct_notes_jp.md）。@NAME@ は 0212 が置き換える
 MSG_NB_NOTES_DNS_DUCKDNS='  - DuckDNS。msl-duckdns-update.timer で更新します。'
 MSG_NB_NOTES_DNS_CUSTOM_A='  - ご自分の DNS: @NB_DOMAIN@ と admin.@NB_DOMAIN@ の A レコード = 公開 IPv4、DNS only（プロキシなし）。
@@ -520,21 +541,17 @@ MSG_NB_NOTES_DNS_MANUAL_AAAA='  - ご自分の DNS: @NB_DOMAIN@ と admin.@NB_DO
 MSG_NB_NOTES_DNS_ROUTER_V6='  - ルーター: @V6@ の TCP @NB_TCP_PORT@ と UDP @NB_UDP_PORT@ への IPv6 の着信を許可してください（前の CT のルールは置き換えます）。'
 MSG_NB_NOTES_IPV4_YES='可'
 MSG_NB_NOTES_IPV4_NO='不可（DS-Lite。IPv6 で着信）'
-MSG_NB_NOTES_CERT_DUCKDNS='- certbot（venv）
-  - `sudo /opt/msl-certbot/bin/pip install -U certbot certbot-dns-duckdns`
-  - 証明書（両方のホスト名）は msl-certbot-renew.timer が自動更新します。'
-MSG_NB_NOTES_CERT_CLOUDFLARE='- certbot（venv）
-  - `sudo /opt/msl-certbot/bin/pip install -U certbot certbot-dns-cloudflare`
-  - 証明書（両方のホスト名）は msl-certbot-renew.timer が自動更新します（Cloudflare の DNS-01。トークンを有効なままにしてください）。'
+MSG_NB_NOTES_OWNER_CHANGE='   - **ログイン後、パスワードを変更してください。**'
+MSG_NB_NOTES_OWNER_RESTORED='   - NetBird のデータは前の CT から戻しました。これは前の CT の初期パスワードです。変更していれば、変更後のパスワードを使ってください。'
+MSG_NB_NOTES_OWNER_PW_UNKNOWN='（前の CT のパスワード）'
+MSG_NB_NOTES_CERT_DUCKDNS='- Let'"'"'s Encrypt（DuckDNS の DNS-01）。両方のホスト名を msl-certbot-renew.timer が自動で更新します。'
+MSG_NB_NOTES_CERT_CLOUDFLARE='- Let'"'"'s Encrypt（Cloudflare の DNS-01。トークンを有効なままにしてください）。両方のホスト名を msl-certbot-renew.timer が自動で更新します。'
 MSG_NB_NOTES_CERT_MANUAL='- 証明書（manual）
   - **期限: @CERT_END@。** それまでに差し替えてください。
   - Proxmox のホストで（@NB_DOMAIN@ と admin.@NB_DOMAIN@ の両方に有効な 1 枚の証明書）:
     - `pct push @CTID@ <fullchain> /etc/msl-netbird/tls/@NB_DOMAIN@/fullchain.pem --perms 0644`
     - `pct push @CTID@ <key> /etc/msl-netbird/tls/@NB_DOMAIN@/privkey.pem --perms 0600`
   - その後 CT で: `sudo nginx -t && sudo systemctl reload nginx && sudo msl-netbird-check`'
-MSG_NB_NOTES_CONF_DUCKDNS='DuckDNS のトークン'
-MSG_NB_NOTES_CONF_CLOUDFLARE='Cloudflare のトークン（証明書の更新に使用）'
-MSG_NB_NOTES_CONF_MANUAL='tls/ の証明書'
 MSG_NB_NOTES_TOO_LONG="CT %s の notes が %s 文字で、Proxmox の上限 %s を超えます。設定は完了していますが、notes は書いていません。初期のパスワードは CT の /etc/msl-netbird/*.password に残しています。"
 MSG_NB_DONE="NetBird のセットアップが完了しました。
 
@@ -542,10 +559,12 @@ MSG_NB_DONE="NetBird のセットアップが完了しました。
     - インターネット側から開くとき: MSL admins のアカウントで NetBird アプリを接続してから開いてください
     - LAN の中から開くとき: 下の注意を参照してください（ほかの場所からは案内のページが出ます）
     - 初めてログインすると「Get started with NetBird」の画面が出ます。画面の下の「Skip to Dashboard」を選んでください
-  owner・SSH・更新の手順:   CT %s の notes（Proxmox の画面: CT %s > 概要 > メモ）
+  owner・SSH:   CT %s の notes（Proxmox の画面: CT %s > 概要 > メモ）
+  運用ガイド（5 章。利用者の管理、更新、バックアップ）: ${MSG_NB_GUIDE_URL}
+  保守（この Proxmox ホストで root で実行）: mslnb status（mslnb help）
   人: ダッシュボードの Users > Invite User で招待します（グループ MSL tenant-XX-users）。招待のリンクは外からも開けます。
       利用者がログインすると、ダッシュボードに NetBird アプリの入れ方と設定（管理 URL）が出ます。
-  人の端末は本人のアカウントでつなぎます。セットアップキーは、誰もログインできない機械（サーバーなど）にだけ使います。notes を参照。
+  人の端末は本人のアカウントでつなぎます。セットアップキーは、誰もログインできない機械（サーバーなど）にだけ使います。運用ガイドを参照。
   ダッシュボードの DNS の設定の \"Disable DNS management\" に MSL admins を入れないでください。
   インターネット側から管理者のダッシュボードを開けなくなります（admin.<ドメイン> は NetBird の DNS で CT に解決しています）。"
 MSG_NB_DONE_LAN="注意: 家庭用のルーターの多くは、LAN の中から公開 IPv4 に折り返しません（ヘアピン NAT なし）。
@@ -553,3 +572,13 @@ MSG_NB_DONE_LAN="注意: 家庭用のルーターの多くは、LAN の中から
   - LAN 向けの DNS サーバーがある場合: %s と admin.%s -> %s を登録する
   - ない場合: 端末の hosts ファイルに「%s %s admin.%s」を書く"
 MSG_NB_DONE_MANUAL_CERT="ご自分の証明書の期限は %s です。それまでに差し替えてください。手順は CT %s の notes にあります。"
+# アクセスガードの許可する国（02 の nb_print_guard。REVIEW_NOTES F-45）
+MSG_NB_GUARD_SRC_ENV="MSL_NB_COUNTRIES で指定"
+MSG_NB_GUARD_SRC_RESTORED="戻したデータから引き継ぎ"
+MSG_NB_GUARD_SRC_TIMEZONE="このホストのタイムゾーン %s から判定"
+MSG_NB_GUARD_SRC_ADDRESS="公開アドレス %s から判定"
+MSG_NB_DONE_GUARD="許可している国: %s（%s）。ほかの国からの NetBird のポートへの接続は断ります。
+  国を追加するには: mslnb country add PH（一覧: mslnb country list、国の制限をやめる: mslnb country off）"
+MSG_NB_DONE_GUARD_OFF="国の制限: 無効（%s）。有効にするには: mslnb country add JP"
+MSG_NB_DONE_GUARD_UNDECIDED="警告: 国の制限は無効です。このホストのタイムゾーンと公開アドレスから国を決められませんでした。
+  有効にするには: mslnb country add JP（2 文字の国コード）"

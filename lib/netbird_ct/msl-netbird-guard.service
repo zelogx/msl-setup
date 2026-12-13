@@ -1,0 +1,17 @@
+# Zelogx(TM) Multi-Project Secure Lab Setup - installed by 0212_configureNetBird.sh
+# Loads the nftables table inet msl_guard at boot, before Nginx and the routing
+# peer listen on the NetBird ports (REVIEW_NOTES F-44, F-45). Not
+# nftables.service: its flush ruleset would remove the rules of Docker and NetBird.
+[Unit]
+Description=MSL Setup: access guard of the NetBird server (countries, login ban)
+Wants=network-online.target
+After=network-online.target
+Before=nginx.service netbird.service fail2ban.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/msl-netbird-guard load
+
+[Install]
+WantedBy=multi-user.target

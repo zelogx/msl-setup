@@ -11,7 +11,9 @@
 # Main functions/commands used:
 #   - 0301_setupSelfCarePortal.sh --restore: Remove RBAC (Corporate edition only)
 #   - 0201_createPritunlVM.sh --destroy: Remove Pritunl VM
-#   - 0211_createNetBirdCT.sh --destroy: Remove the NetBird CT (VPN_TYPE=netbird)
+#   - 0211_createNetBirdCT.sh --destroy --no-data-backup: Remove the NetBird CT
+#     (VPN_TYPE=netbird) without saving its data; nb_cert_backup/ and
+#     nb_data_backup/ are removed after it
 #   - 0103_clusterSetup.sh --restore: Remove cluster (keepalived/VXLAN peers) setup
 #   - 0102_setupNetwork.sh --restore: Restore network configuration, remove msldhcp
 #   - remove_network_diagram: Remove the SVG and node notes block created by 00
@@ -236,7 +238,8 @@ case "$VPN_SERVER_TYPE" in
             echo "$MSG_UNINSTALL_FAILED"
             die "Required script not found: 0211_createNetBirdCT.sh"
         fi
-        if ! bash 0211_createNetBirdCT.sh "$MSL_LANG" --destroy; then
+        # The data is not saved: nb_data_backup/ is removed below
+        if ! bash 0211_createNetBirdCT.sh "$MSL_LANG" --destroy --no-data-backup; then
             log_error "Failed to destroy the NetBird CT"
             echo "$MSG_UNINSTALL_FAILED"
             die "CT destruction failed. Check logs for details."
@@ -251,6 +254,12 @@ if [[ -d "${SCRIPT_DIR}/nb_cert_backup" ]]; then
     rm -rf -- "${SCRIPT_DIR:?}/nb_cert_backup"
     echo "$MSG_UNINSTALL_CERT_BACKUP_REMOVED"
     log_info "Removed ${SCRIPT_DIR}/nb_cert_backup"
+fi
+# The NetBird data saved by 0211 (secrets included; REVIEW_NOTES F-56)
+if [[ -d "$MSL_NB_DATA_BACKUP_DIR" ]]; then
+    rm -rf -- "${MSL_NB_DATA_BACKUP_DIR:?}"
+    echo "$MSG_UNINSTALL_DATA_BACKUP_REMOVED"
+    log_info "Removed ${MSL_NB_DATA_BACKUP_DIR}"
 fi
 echo ""
 

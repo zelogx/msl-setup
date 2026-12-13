@@ -10,8 +10,11 @@
 #          /root/msl-install/ and run by 0212_configureNetBird.sh)
 #
 # Main functions/commands used:
-#   - prepare:   apt packages (curl, jq, dnsutils, python3-venv, openssl,
-#                tcpdump)
+#   - prepare:   apt full-upgrade and autoremove, purge postfix and sysstat of
+#                the template, mask ua-timer and motd-news, journald limit,
+#                unattended-upgrades (security only, not Docker), apt packages
+#                (curl, jq, dnsutils, python3-venv, openssl, tcpdump)
+#                (REVIEW_NOTES F-48, F-46)
 #   - duckdns:   install msl-duckdns-update (script, service, timer) and run
 #                the first registration
 #   - cloudflare-dns: custom domain at Cloudflare (auto): install
@@ -36,6 +39,10 @@
 #                the Docker network pinned, the 3 log lines checked
 #   - api-init:  restart with NB_SETUP_PAT_ENABLED, nb_api_init.py, restart
 #                without it (must run before Nginx is configured)
+#   - restore-data: in place of api-init when 0212 restores the data of an
+#                earlier CT (REVIEW_NOTES F-56): the saved databases and the
+#                secrets of the saved config.yaml; the step routing-peer then
+#                restores the saved peer instead of using a setup key
 #   - cert:      the certificates of the domain and admin.<domain>: the saved
 #                ones (letsencrypt.tar.gz from the host) if usable, else new
 #                ones from Let's Encrypt; renew timer and the deploy hook;
@@ -50,15 +57,33 @@
 #                netbird up with the setup key file, Connected check
 #   - admin-user: SSH user msladmin (password changed at the first login),
 #                sshd on PT_IG_IP only
+#   - guard:     the access guard (REVIEW_NOTES F-44, F-45): nftables and
+#                fail2ban, msl-netbird-guard and its units, the country data
+#                of the RIRs, the allowed countries (NB_GUARD_COUNTRIES, the
+#                restored guard.conf, NB_HOST_TZ or the public address), the
+#                table loaded and fail2ban started. 0212 runs it after the
+#                checks that use the probe server (a probe outside the
+#                allowed countries would be refused)
+#   - finish:    apt-get clean, the daily check timer (msl-netbird-check.timer,
+#                REVIEW_NOTES F-51), msl-netbird-update (internal steps of
+#                mslnb update, F-55); 0212 reboots the CT after it
+#   - wait-ready: after the reboot: the network, Docker, the NetBird server,
+#                Nginx, the routing peer and the access guard came back by
+#                themselves
 #   - checks:    masquerade marks of the NetBird nftables for ML_CIDR only, msl-netbird-check
 #
 # Dependencies:
 #   - Environment: NB_DOMAIN, NB_IPV4_INBOUND (yes|no), NB_TCP_PORT,
-#     NB_OWNER_EMAIL, NB_CERT_MODE (duckdns|cloudflare|manual)
+#     NB_OWNER_EMAIL, NB_CERT_MODE (duckdns|cloudflare|manual),
+#     NB_GUARD_COUNTRIES (MSL_NB_COUNTRIES: "JP PH", "none" or empty),
+#     NB_HOST_TZ (the time zone of the host)
 #   - In this directory: nb_patch.py, nb_api_init.py, .env (MSL Setup:
 #     NB_UDP_PORT, PT_IG_IP, ML_GW, VPN_POOL), nginx-netbird.conf.tmpl,
-#     nginx-netbird-common.conf, msl-netbird-check.sh,
+#     nginx-netbird-common.conf, msl-netbird-check.sh / .service / .timer,
 #     msl-certbot-renew.service / .timer, msl-certbot-deploy-reload-nginx.sh,
+#     msl-netbird-guard.py / .service, msl-netbird-guard-update.service /
+#     .timer, fail2ban-msl-netbird.jail / -login.filter / -guard.action /
+#     .dropin,
 #     letsencrypt.tar.gz (only when the host has a saved certificate),
 #     manual-fullchain.pem / manual-privkey.pem (manual),
 #     msl-cloudflare-dns.sh / .service / .timer
@@ -67,8 +92,10 @@
 #
 # Usage:
 #   bash ct_install.sh <prepare|duckdns|dns-check|certbot-dryrun|docker|
-#                       netbird-server|api-init|cert|nginx|routing-peer|
-#                       admin-user|checks|print-ipv6|cloudflare-dns>
+#                       netbird-server|api-init|restore-data|cert|nginx|
+#                       routing-peer|admin-user|guard|finish|wait-ready|checks|
+#                       print-ipv6|
+#                       cloudflare-dns>
 #
 # Notes:
 #   - Runs in the CT: standalone, English messages on stdout only (0212 logs
@@ -104,8 +131,20 @@ readonly NB_GS_TIMEOUT=900
 readonly NB_NETWORK=netbird_netbird
 readonly NB_PAT_COMPOSE=msl-setup-pat.yml
 readonly NB_LOG_WAIT_SECONDS=60
+# Saved data of an earlier CT (REVIEW_NOTES F-56): pushed by 0212 when it
+# restores; the routing peer part is kept for the step routing-peer
+readonly NB_RESTORE_TAR=nb-data.tar.gz
+readonly NB_RESTORE_PEER=nb-peer
+readonly NB_VOLUME=netbird_netbird_data
+readonly NB_VOLUME_PATH="var/lib/docker/volumes/${NB_VOLUME}/_data"
+readonly NB_DATABASES=(store.db idp.db events.db access_logs.db)
+readonly NB_INSTANCE_URL=http://127.0.0.1:8081/api/instance
 readonly NB_READY_URL=http://127.0.0.1:8081/oauth2/.well-known/openid-configuration
 readonly CERT_MIN_DAYS=30
+# ECDSA P-384 (REVIEW_NOTES F-57): kept in the renewal configuration, so the
+# renewals are P-384 too. A saved P-256 certificate is taken again.
+readonly CERT_KEY_ARGS=(--key-type ecdsa --elliptic-curve secp384r1)
+readonly CERT_KEY_CURVE="NIST CURVE: P-384"
 readonly CERT_BACKUP_TAR=letsencrypt.tar.gz
 # Certificates used by Nginx: <dir>/<name>/fullchain.pem and privkey.pem
 readonly LE_LIVE_DIR=/etc/letsencrypt/live
@@ -118,7 +157,26 @@ readonly NGINX_COMMON=/etc/nginx/snippets/msl-netbird-common.conf
 readonly NGINX_ADMINS=/etc/nginx/msl-netbird-admins.conf
 readonly NB_CHECK_BIN=/usr/local/sbin/msl-netbird-check
 readonly NB_CHECK_ENV=/etc/msl-netbird/check.env
+# Internal steps of mslnb update on the host (REVIEW_NOTES F-55)
+readonly NB_UPDATE_BIN=/usr/local/sbin/msl-netbird-update
 readonly ADMIN_USER=msladmin
+# Access guard (REVIEW_NOTES F-44, F-45)
+readonly NB_GUARD_BIN=/usr/local/sbin/msl-netbird-guard
+readonly NB_GUARD_ENV=/etc/msl-netbird/guard.env
+readonly NB_GUARD_CONF=/etc/msl-netbird/guard.conf
+# guard.conf of the restored data, kept by restore-data for the step guard
+readonly NB_RESTORE_GUARD=guard.conf.restored
+readonly NB_LOGIN_LOG=/var/log/nginx/netbird.login.log
+readonly F2B_JAIL=msl-netbird-login
+# REVIEW_NOTES F-48 / F-46 / F-52
+readonly TEMPLATE_PURGE=(postfix sysstat)
+readonly TEMPLATE_TIMERS=(ua-timer.timer motd-news.timer)
+readonly UNATTENDED_CONF=/etc/apt/apt.conf.d/52msl-unattended-upgrades
+readonly AUTO_UPGRADES_CONF=/etc/apt/apt.conf.d/20auto-upgrades
+readonly JOURNALD_CONF=/etc/systemd/journald.conf.d/50-msl.conf
+readonly JOURNALD_MAX_USE=200M
+readonly NGINX_MAIN_CONF=/etc/nginx/modules-enabled/90-msl-main.conf
+readonly READY_WAIT_SECONDS=180
 CURRENT_STEP="(start)"
 export DEBIAN_FRONTEND=noninteractive
 
@@ -229,16 +287,88 @@ tls_dir() {
 }
 
 ################################################################################
+# Function: apt_run
+# Description: apt-get with its output in APT_LOG (the last lines on failure).
+#              Changed configuration files of packages are kept (confold).
+################################################################################
+apt_run() {
+    if ! apt-get -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold "$@" >>"$APT_LOG" 2>&1; then
+        tail -n 30 "$APT_LOG"
+        fail "apt-get $* failed (see ${APT_LOG} in the CT)"
+    fi
+}
+
+################################################################################
 # Function: step_prepare
-# Description: Packages needed by the following steps
+# Description: Bring the template up to date and trim it (REVIEW_NOTES F-48):
+#              full-upgrade and autoremove (the CT is reachable from the
+#              Internet; 0212 reboots the CT at the end of the setup), purge
+#              postfix and sysstat (not used; Proxmox keeps the statistics of
+#              the CT), mask the timers that call Canonical (ubuntu-pro-client
+#              stays installed). journald limited (F-46). unattended-upgrades
+#              for the security updates of Ubuntu only: Docker comes from its
+#              own repository and is updated by hand (a restart of Docker
+#              stops NetBird). Then the packages needed by the following steps.
 ################################################################################
 step_prepare() {
     CURRENT_STEP="prepare"
-    log "Installing packages (curl, jq, dnsutils, python3-venv, openssl, tcpdump; output in ${APT_LOG})..."
-    if ! { apt-get update && apt-get install -y ca-certificates curl jq dnsutils python3-venv openssl tcpdump; } >"$APT_LOG" 2>&1; then
-        tail -n 30 "$APT_LOG"
-        fail "apt-get failed (see ${APT_LOG} in the CT)"
+    local pkg timer purge=()
+    : >"$APT_LOG"
+    log "Updating the OS (apt-get full-upgrade, autoremove; output in ${APT_LOG})..."
+    apt_run update
+    apt_run -y full-upgrade
+    for pkg in "${TEMPLATE_PURGE[@]}"; do
+        dpkg-query -W -f '${Status}' "$pkg" 2>/dev/null | grep -q 'install ok installed' && purge+=("$pkg")
+    done
+    if [[ ${#purge[@]} -gt 0 ]]; then
+        log "Removing packages of the template not used here: ${purge[*]}"
+        apt_run -y purge "${purge[@]}"
     fi
+    apt_run -y autoremove --purge
+    log "OS updated: $(. /etc/os-release && echo "$PRETTY_NAME")"
+    for timer in "${TEMPLATE_TIMERS[@]}"; do
+        systemctl mask --now "$timer" >/dev/null 2>&1 || true
+        # is-enabled prints "masked" with exit 1
+        log "Masked ${timer} ($(systemctl is-enabled "$timer" 2>/dev/null || true))"
+    done
+
+    install -m 0755 -d "$(dirname "$JOURNALD_CONF")"
+    printf '# MSL Setup: limit the journal (REVIEW_NOTES F-46)
+[Journal]
+SystemMaxUse=%s
+'         "$JOURNALD_MAX_USE" > "$JOURNALD_CONF"
+    systemctl restart systemd-journald
+    log "journald: SystemMaxUse=${JOURNALD_MAX_USE}"
+
+    log "Installing packages (unattended-upgrades, curl, jq, dnsutils, python3-venv, openssl, tcpdump)..."
+    apt_run install -y ca-certificates curl jq dnsutils python3-venv openssl tcpdump unattended-upgrades
+    cat > "$UNATTENDED_CONF" <<'UU'
+// MSL Setup (REVIEW_NOTES F-48): only the security updates of Ubuntu. Docker
+// (download.docker.com) is not an allowed origin and is listed below as
+// well: it is updated by hand (see the Operation guide), as a restart of
+// Docker stops NetBird. This file is read after 50unattended-upgrades and
+// replaces its list of origins.
+#clear Unattended-Upgrade::Allowed-Origins;
+#clear Unattended-Upgrade::Origins-Pattern;
+Unattended-Upgrade::Allowed-Origins {
+    "${distro_id}:${distro_codename}-security";
+};
+Unattended-Upgrade::Package-Blacklist {
+    "docker-ce";
+    "docker-ce-cli";
+    "docker-ce-rootless-extras";
+    "containerd.io";
+    "docker-compose-plugin";
+    "docker-buildx-plugin";
+};
+Unattended-Upgrade::Remove-Unused-Dependencies "true";
+Unattended-Upgrade::Automatic-Reboot "false";
+UU
+    printf 'APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Unattended-Upgrade "1";
+' > "$AUTO_UPGRADES_CONF"
+    systemctl enable --now unattended-upgrades >/dev/null 2>&1 || true
+    log "unattended-upgrades: security updates of Ubuntu only (${UNATTENDED_CONF})"
     log "Packages installed"
 }
 
@@ -533,7 +663,7 @@ step_certbot_dryrun() {
     for name in "$NB_DOMAIN" "admin.${NB_DOMAIN}"; do
         log "certbot dry run (staging) for ${name} (takes about 1-2 minutes)..."
         certbot_run certonly --dry-run --non-interactive --agree-tos \
-            --register-unsafely-without-email "${CERTBOT_AUTH[@]}" -d "$name"
+            --register-unsafely-without-email "${CERT_KEY_ARGS[@]}" "${CERTBOT_AUTH[@]}" -d "$name"
         log "certbot dry run succeeded for ${name}"
     done
 }
@@ -653,7 +783,7 @@ nb_check_listeners() {
 step_netbird_server() {
     CURRENT_STEP="netbird-server"
     require_env NB_DOMAIN NB_TCP_PORT
-    local net subnet gw
+    local net subnet gw tz
     [[ ! -e "${NB_DIR}/config.yaml" ]] || fail "${NB_DIR}/config.yaml already exists (02 creates the CT again)"
     mkdir -p "$NB_DIR"
     curl -fsSL -o "${NB_DIR}/getting-started.sh" "$NB_GS_URL"
@@ -674,8 +804,13 @@ step_netbird_server() {
     [[ -n "$subnet" && -n "$gw" ]] || fail "No IPv4 subnet / gateway in the Docker network ${NB_NETWORK}"
     log "Docker network ${NB_NETWORK}: ${subnet}, gateway ${gw}"
 
+    # The time zone of the CT (the one of the host: pct create --timezone
+    # host) for the logs of the containers (REVIEW_NOTES F-47)
+    tz="$(readlink -f /etc/localtime 2>/dev/null || true)"
+    tz="${tz#/usr/share/zoneinfo/}"
+    [[ "$tz" != /* ]] || tz=""
     python3 "${INSTALL_DIR}/nb_patch.py" --dir "$NB_DIR" --domain "$NB_DOMAIN" --port "$NB_TCP_PORT" \
-        --subnet "$subnet" --gateway "$gw" || fail "Rewriting the NetBird files failed"
+        --subnet "$subnet" --gateway "$gw" --timezone "$tz" || fail "Rewriting the NetBird files failed"
 
     # down / up: the network is created again with the pinned subnet
     log "Starting NetBird again with the rewritten files..."
@@ -685,6 +820,7 @@ step_netbird_server() {
         | grep -E '^[0-9]+\.' | head -n 1)"
     [[ "$net" == "${subnet} ${gw}" ]] || fail "Docker network ${NB_NETWORK} is '${net}', expected '${subnet} ${gw}'"
     log "Docker network pinned: ${subnet}, gateway ${gw}"
+    log "Time of the containers: netbird-server $(docker exec netbird-server date '+%Z %z' 2>/dev/null || echo '?'), dashboard $(docker exec netbird-dashboard date '+%Z %z' 2>/dev/null || echo '?')"
 
     nb_check_log_lines
     nb_wait_ready
@@ -692,6 +828,65 @@ step_netbird_server() {
     log "Memory: $(free -m | awk '/^Mem:/ {print "used " $3 " MB / " $2 " MB"}'); swap $(free -m | awk '/^Swap:/ {print "used " $3 " MB / " $2 " MB"}')"
     docker stats --no-stream --format '{{.Name}}: {{.MemUsage}}' | sed 's/^/  /'
     log "NetBird server running (127.0.0.1:8080 dashboard, 127.0.0.1:8081 server)"
+}
+
+################################################################################
+# Function: step_restore_data
+# Description: In place of api-init when 0212 restores the data of an earlier
+#              CT (REVIEW_NOTES F-56): stop the server, put the saved
+#              databases into the volume and the 3 secrets of the saved
+#              config.yaml into the new one (nb_restore_secrets.py), start it
+#              again (new containers: the log lines are the ones of this
+#              start) and check that it runs with the data (setup_required
+#              false). The routing peer (/var/lib/netbird) is kept for the
+#              step routing-peer. MSL_NB_RESTORE_FORCE_FAIL=1 fails at the end
+#              (test of the failure; not documented).
+################################################################################
+step_restore_data() {
+    CURRENT_STEP="restore-data"
+    require_env NB_DOMAIN NB_TCP_PORT
+    local tarball="${INSTALL_DIR}/${NB_RESTORE_TAR}" tmp vol db f answer
+    [[ -s "$tarball" ]] || fail "${tarball} is missing (pushed by 0212)"
+    [[ -f "${NB_DIR}/docker-compose.override.yml" ]] || fail "Run the step netbird-server first"
+    tmp="$(mktemp -d /root/msl-nb-restore.XXXXXX)"
+    tar -xzf "$tarball" -C "$tmp" --no-same-owner || fail "Cannot extract ${tarball}"
+    [[ -s "${tmp}/${NB_VOLUME_PATH}/store.db" ]] || fail "No store.db in the saved data"
+    [[ -s "${tmp}/opt/netbird/config.yaml" ]] || fail "No config.yaml in the saved data"
+    [[ -d "${tmp}/var/lib/netbird" ]] || fail "No routing peer (var/lib/netbird) in the saved data"
+    vol="$(docker volume inspect "$NB_VOLUME" --format '{{.Mountpoint}}')" || fail "Docker volume ${NB_VOLUME} not found"
+
+    log "Stopping NetBird to put the saved data in place..."
+    nb_compose stop >/dev/null 2>&1 || fail "docker compose stop failed"
+    for db in "${NB_DATABASES[@]}"; do
+        rm -f "${vol}/${db}" "${vol}/${db}-wal" "${vol}/${db}-shm"
+    done
+    for f in "${tmp}/${NB_VOLUME_PATH}/"*.db*; do
+        [[ -e "$f" ]] || continue
+        install -m 0644 "$f" "${vol}/$(basename "$f")"
+    done
+    log "Databases restored: $(cd "$vol" && ls ./*.db* | sed 's|^\./||' | grep -v '^geonames' | tr '\n' ' ')"
+    python3 "${INSTALL_DIR}/nb_restore_secrets.py" --old "${tmp}/opt/netbird/config.yaml" --new "${NB_DIR}/config.yaml" \
+        || fail "Putting the saved secrets into ${NB_DIR}/config.yaml failed"
+    rm -rf "${INSTALL_DIR:?}/${NB_RESTORE_PEER}" "${INSTALL_DIR:?}/${NB_RESTORE_GUARD}"
+    mv "${tmp}/var/lib/netbird" "${INSTALL_DIR}/${NB_RESTORE_PEER}"
+    # The allowed countries of the earlier CT (saved since v2.2.1), for the step guard
+    if [[ -s "${tmp}${NB_GUARD_CONF}" ]]; then
+        install -m 0600 "${tmp}${NB_GUARD_CONF}" "${INSTALL_DIR}/${NB_RESTORE_GUARD}"
+        log "Allowed countries of the saved data kept for the step guard: $(sed -n 's/^COUNTRIES=//p' "${INSTALL_DIR}/${NB_RESTORE_GUARD}")"
+    fi
+    chmod 0700 "${INSTALL_DIR}/${NB_RESTORE_PEER}"
+    rm -rf "$tmp" "$tarball"
+
+    log "Starting NetBird with the restored data..."
+    nb_compose up -d --force-recreate >/dev/null 2>&1 || { nb_compose up -d --force-recreate; fail "docker compose up failed"; }
+    nb_check_log_lines
+    nb_wait_ready
+    nb_check_listeners
+    answer="$(curl -fsS --max-time 10 "$NB_INSTANCE_URL" 2>/dev/null || true)"
+    [[ "$(jq -r '.setup_required' <<<"$answer" 2>/dev/null)" == "false" ]] \
+        || fail "The NetBird server does not run with the restored data (${NB_INSTANCE_URL}: ${answer:-no answer})"
+    [[ "${MSL_NB_RESTORE_FORCE_FAIL:-}" != "1" ]] || fail "Forced failure of the restore (MSL_NB_RESTORE_FORCE_FAIL=1)"
+    log "NetBird server running with the restored data (setup_required: false)"
 }
 
 ################################################################################
@@ -768,6 +963,8 @@ cert_usable() {
         || { log "${name} is not in the SAN of its certificate"; return 1; }
     openssl x509 -in "$crt" -noout -checkend $((CERT_MIN_DAYS * 86400)) >/dev/null \
         || { log "The certificate of ${name} expires within ${CERT_MIN_DAYS} days"; return 1; }
+    openssl x509 -in "$crt" -noout -text | grep -qF "$CERT_KEY_CURVE" \
+        || { log "The key of the certificate of ${name} is not ECDSA P-384 (REVIEW_NOTES F-57)"; return 1; }
     return 0
 }
 
@@ -785,7 +982,7 @@ issue_cert() {
     certbot_auth
     log "Taking the certificate of ${name} from Let's Encrypt (about 1-2 minutes)..."
     certbot_run certonly --non-interactive --agree-tos \
-        --register-unsafely-without-email "${CERTBOT_AUTH[@]}" -d "$name"
+        --register-unsafely-without-email "${CERT_KEY_ARGS[@]}" "${CERTBOT_AUTH[@]}" -d "$name"
     cert_usable "$name" || fail "The new certificate of ${name} is not usable"
 }
 
@@ -926,6 +1123,15 @@ step_nginx() {
         fail "Placeholders left in the Nginx configuration: $(grep -o '@[A-Z0-9_]*@' "${NGINX_SITE}.new" | sort -u | tr '\n' ' ')"
     fi
     mv "${NGINX_SITE}.new" "$NGINX_SITE"
+    # The main context of nginx.conf includes modules-enabled/*.conf: a
+    # directive of the main context goes there, so that nginx.conf of the
+    # package stays unchanged (its updates apply without a question)
+    printf '# MSL Setup (REVIEW_NOTES F-52): the main context of nginx.conf reads this
+# directory. Old workers of a reload end after 1 hour at the latest (the
+# gRPC and relay connections last up to 1 day; the clients connect again).
+worker_shutdown_timeout 1h;
+' \
+        > "$NGINX_MAIN_CONF"
     install -m 0755 -d "$(dirname "$NGINX_COMMON")"
     install -m 0644 "${INSTALL_DIR}/nginx-netbird-common.conf" "$NGINX_COMMON"
     if [[ ! -e "$NGINX_ADMINS" ]]; then
@@ -987,10 +1193,13 @@ step_routing_peer() {
     CURRENT_STEP="routing-peer"
     require_env NB_DOMAIN NB_TCP_PORT
     local udp_port vpn_pool key="${CONF_DIR:?}/routing-peer.setupkey" script status ip waited=0
+    local saved="${INSTALL_DIR}/${NB_RESTORE_PEER}"
     udp_port="$(env_val NB_UDP_PORT)"
     vpn_pool="$(env_val VPN_POOL)"
     script="${INSTALL_DIR}/netbird-install.sh"
-    [[ -s "$key" ]] || fail "${key} is missing (run api-init first)"
+    # Restored (REVIEW_NOTES F-56): the saved peer (its WireGuard key) instead
+    # of a setup key: the same peer connects again, no second peer
+    [[ -d "$saved" || -s "$key" ]] || fail "${key} is missing (run api-init first)"
 
     if ! command -v netbird >/dev/null 2>&1; then
         curl -fsSL -o "$script" "$NB_CLIENT_INSTALL_URL"
@@ -1005,10 +1214,21 @@ step_routing_peer() {
     netbird service install >/dev/null 2>&1 || true
     netbird service start >/dev/null 2>&1 || true
 
-    log "Registering the routing peer (netbird up, WireGuard port ${udp_port})..."
-    netbird up --management-url "https://${NB_DOMAIN}:${NB_TCP_PORT}" --setup-key-file "$key" \
-        --wireguard-port "$udp_port" 2>&1
-    rm -f "$key"
+    if [[ -d "$saved" ]]; then
+        log "Restoring the routing peer of the saved data (the same peer and WireGuard key)..."
+        netbird service stop >/dev/null 2>&1 || true
+        rm -rf /var/lib/netbird
+        cp -a "$saved" /var/lib/netbird
+        chown -R root:root /var/lib/netbird
+        chmod 0750 /var/lib/netbird
+        rm -rf "$saved"
+        netbird service start >/dev/null 2>&1 || fail "netbird service start failed"
+    else
+        log "Registering the routing peer (netbird up, WireGuard port ${udp_port})..."
+        netbird up --management-url "https://${NB_DOMAIN}:${NB_TCP_PORT}" --setup-key-file "$key" \
+            --wireguard-port "$udp_port" 2>&1
+        rm -f "$key"
+    fi
     while true; do
         status="$(netbird status -d 2>&1 || true)"
         if grep -q '^Management: Connected' <<<"$status" && grep -q '^Signal: Connected' <<<"$status"; then
@@ -1026,7 +1246,7 @@ step_routing_peer() {
     python3 -c 'import ipaddress, sys; sys.exit(0 if ipaddress.ip_address(sys.argv[1]) in ipaddress.ip_network(sys.argv[2]) else 1)' \
         "${ip:-0.0.0.0}" "$vpn_pool" || fail "NetBird IP '${ip}' is not in VPN_POOL ${vpn_pool}"
     systemctl is-enabled netbird >/dev/null 2>&1 || fail "The netbird service is not enabled (it must start with the CT)"
-    log "Routing peer connected: NetBird IP ${ip} (in ${vpn_pool}); setup key file removed"
+    log "Routing peer connected: NetBird IP ${ip} (in ${vpn_pool}); setup key file removed (or the saved peer restored)"
 }
 
 ################################################################################
@@ -1074,6 +1294,143 @@ while True:
 }
 
 ################################################################################
+# Function: step_guard
+# Description: The access guard (REVIEW_NOTES F-44, F-45; hardening plan,
+#              stage 3): nftables and fail2ban, msl-netbird-guard (the
+#              table inet msl_guard: exempt, ban and allowed countries on the
+#              NetBird ports), its units (load at boot before Nginx and the
+#              routing peer; the country data refreshed once a month), the
+#              fail2ban jail on the login log of Nginx. The country data of
+#              the five RIRs is downloaded (a failure stops the setup). The
+#              allowed countries: NB_GUARD_COUNTRIES, else the guard.conf of
+#              the restored data, else the time zone of the host, else the
+#              public IPv4 / the IPv6 of this CT, else off with a warning.
+#              Must run after the checks that use the probe server.
+################################################################################
+step_guard() {
+    CURRENT_STEP="guard"
+    require_env NB_TCP_PORT
+    local udp_port pt_ig_ip vpn_pool out restored="${INSTALL_DIR}/${NB_RESTORE_GUARD}" args=()
+    udp_port="$(env_val NB_UDP_PORT)"
+    pt_ig_ip="$(env_val PT_IG_IP)"
+    vpn_pool="$(env_val VPN_POOL)"
+    log "Installing nftables and fail2ban (output in ${APT_LOG})..."
+    apt_run install -y nftables fail2ban
+    # fail2ban starts with the package: stop it until its jail is in place
+    systemctl stop fail2ban >/dev/null 2>&1 || true
+    log "nftables.service: $(systemctl is-enabled nftables.service 2>/dev/null || true) (not used: its flush ruleset would remove the rules of Docker and NetBird)"
+
+    install -m 0755 "${INSTALL_DIR}/msl-netbird-guard.py" "$NB_GUARD_BIN"
+    install -d -m 0700 "$CONF_DIR"
+    printf '# MSL Setup: values of the access guard (written by 02; do not edit)\nNB_TCP_PORT=%s\nNB_UDP_PORT=%s\nPT_IG_IP=%s\nVPN_POOL=%s\n' \
+        "$NB_TCP_PORT" "$udp_port" "$pt_ig_ip" "$vpn_pool" > "$NB_GUARD_ENV"
+    chmod 0600 "$NB_GUARD_ENV"
+
+    log "Downloading the country data (delegation files of the five RIRs, about 50 MB)..."
+    "$NB_GUARD_BIN" fetch || fail "The country data could not be downloaded (see above)"
+    if [[ -n "${NB_GUARD_COUNTRIES:-}" ]]; then
+        args+=(--countries "$NB_GUARD_COUNTRIES")
+    fi
+    [[ -s "$restored" ]] && args+=(--restored "$restored")
+    args+=(--timezone "${NB_HOST_TZ:-}")
+    "$NB_GUARD_BIN" setup "${args[@]}" || fail "The allowed countries could not be set (see above)"
+    rm -f "$restored"
+    "$NB_GUARD_BIN" load || fail "The access guard could not be loaded (see above)"
+
+    # Nginx writes the login log since the step nginx; fail2ban needs the file
+    if [[ ! -e "$NB_LOGIN_LOG" ]]; then
+        install -m 0640 -o www-data -g adm /dev/null "$NB_LOGIN_LOG"
+    fi
+    install -m 0644 "${INSTALL_DIR}/fail2ban-msl-netbird-login.filter" /etc/fail2ban/filter.d/msl-netbird-login.conf
+    install -m 0644 "${INSTALL_DIR}/fail2ban-msl-netbird-guard.action" /etc/fail2ban/action.d/msl-netbird-guard.conf
+    install -m 0644 "${INSTALL_DIR}/fail2ban-msl-netbird.jail" /etc/fail2ban/jail.d/msl-netbird.conf
+    install -d -m 0755 /etc/systemd/system/fail2ban.service.d
+    install -m 0644 "${INSTALL_DIR}/fail2ban-msl-netbird.dropin" /etc/systemd/system/fail2ban.service.d/msl-netbird.conf
+    install -m 0644 "${INSTALL_DIR}/msl-netbird-guard.service" /etc/systemd/system/
+    install -m 0644 "${INSTALL_DIR}/msl-netbird-guard-update.service" /etc/systemd/system/
+    install -m 0644 "${INSTALL_DIR}/msl-netbird-guard-update.timer" /etc/systemd/system/
+    systemctl daemon-reload
+    # The start loads the table again (the same content): the unit is active
+    systemctl enable msl-netbird-guard.service msl-netbird-guard-update.timer >/dev/null 2>&1
+    systemctl start msl-netbird-guard.service msl-netbird-guard-update.timer
+    fail2ban-client -t >/dev/null 2>&1 || { fail2ban-client -t 2>&1 | tail -n 20; fail "fail2ban configuration test failed"; }
+    systemctl enable fail2ban >/dev/null 2>&1
+    systemctl restart fail2ban
+    for _ in $(seq 1 15); do
+        fail2ban-client status "$F2B_JAIL" >/dev/null 2>&1 && break
+        sleep 1
+    done
+    fail2ban-client status "$F2B_JAIL" >/dev/null 2>&1 || { journalctl -u fail2ban -n 20 --no-pager; fail "The fail2ban jail ${F2B_JAIL} is not running"; }
+    log "fail2ban: jail ${F2B_JAIL} on ${NB_LOGIN_LOG} ($(sed -n 's/^\(findtime\|maxretry\|bantime\) = //p' /etc/fail2ban/jail.d/msl-netbird.conf | paste -sd/ -): findtime/maxretry/bantime)"
+    out="$("$NB_GUARD_BIN" check)"
+    sed 's/^/  /' <<<"$out"
+    ! grep -q '^NG' <<<"$out" || fail "The access guard is not complete (NG above)"
+}
+
+################################################################################
+# Function: step_finish
+# Description: The daily check (REVIEW_NOTES F-51: msl-netbird-check once a
+#              day by a timer, the result in the journal; mslnb status shows
+#              the last one), msl-netbird-update (the steps of mslnb update
+#              in the CT, F-55), then the apt cache (REVIEW_NOTES F-48: the
+#              packages of the setup, about 100 MB or more on the small disk).
+#              The lists stay (the next apt update needs them). 0212 reboots
+#              the CT after it.
+################################################################################
+step_finish() {
+    CURRENT_STEP="finish"
+    install -m 0644 "${INSTALL_DIR}/msl-netbird-check.service" /etc/systemd/system/
+    install -m 0644 "${INSTALL_DIR}/msl-netbird-check.timer" /etc/systemd/system/
+    install -m 0755 "${INSTALL_DIR}/msl-netbird-update.sh" "$NB_UPDATE_BIN"
+    systemctl daemon-reload
+    systemctl enable msl-netbird-check.timer >/dev/null 2>&1
+    log "msl-netbird-check.timer enabled (once a day; starts with the reboot)"
+    apt-get clean
+    log "apt cache cleaned; disk: $(df -h / | awk 'NR == 2 {print "used " $3 " / " $2}')"
+}
+
+################################################################################
+# Function: step_wait_ready
+# Description: After the reboot by 0212 (REVIEW_NOTES F-48): wait until the
+#              services of NetBird came back by themselves (up to
+#              READY_WAIT_SECONDS): eth0 has PT_IG_IP, Docker, the NetBird
+#              server on 127.0.0.1:8081, Nginx with the dashboard on the
+#              domain (200), the routing peer Connected, the table of the
+#              access guard and the jail of fail2ban. Shows what is missing
+#              and stops when the time is over.
+################################################################################
+step_wait_ready() {
+    CURRENT_STEP="wait-ready"
+    require_env NB_DOMAIN NB_TCP_PORT
+    local pt_ig_ip waited=0 missing status
+    pt_ig_ip="$(env_val PT_IG_IP)"
+    while true; do
+        missing=()
+        ip -4 -o addr show dev eth0 2>/dev/null | grep -q " ${pt_ig_ip}/" || missing+=("eth0 ${pt_ig_ip}")
+        systemctl is-active -q docker || missing+=("docker")
+        curl -fsS -o /dev/null "$NB_READY_URL" 2>/dev/null || missing+=("NetBird server")
+        systemctl is-active -q nginx || missing+=("nginx")
+        [[ "$(curl -sS -o /dev/null -w '%{http_code}' "https://${NB_DOMAIN}:${NB_TCP_PORT}/" 2>/dev/null || true)" == "200" ]] \
+            || missing+=("dashboard")
+        status="$(netbird status 2>/dev/null || true)"
+        { grep -q '^Management: Connected' <<<"$status" && grep -q '^Signal: Connected' <<<"$status"; } \
+            || missing+=("routing peer")
+        nft list table inet msl_guard >/dev/null 2>&1 || missing+=("access guard (nftables)")
+        fail2ban-client status "$F2B_JAIL" >/dev/null 2>&1 || missing+=("fail2ban")
+        if [[ ${#missing[@]} -eq 0 ]]; then
+            log "After the reboot: eth0, Docker, the NetBird server, Nginx, the routing peer and the access guard are up (${waited} s)"
+            return 0
+        fi
+        if (( waited >= READY_WAIT_SECONDS )); then
+            (cd "$NB_DIR" && docker compose ps) 2>&1 | sed 's/^/  /' || true
+            fail "Not up ${READY_WAIT_SECONDS} s after the reboot: ${missing[*]}"
+        fi
+        sleep 5
+        waited=$((waited + 5))
+    done
+}
+
+################################################################################
 # Function: step_checks
 # Description: Masquerade only for MSL Admin LAN (REVIEW_NOTES F-39): every
 #              masquerade mark (0x0001bd2x) of the prerouting chain of NetBird
@@ -1111,12 +1468,16 @@ case "${1:-}" in
     docker) step_docker ;;
     netbird-server) step_netbird_server ;;
     api-init) step_api_init ;;
+    restore-data) step_restore_data ;;
     cert) step_cert ;;
     nginx) step_nginx ;;
     routing-peer) step_routing_peer ;;
     admin-user) step_admin_user ;;
+    guard) step_guard ;;
+    finish) step_finish ;;
+    wait-ready) step_wait_ready ;;
     checks) step_checks ;;
     print-ipv6) global_ipv6 ;;
     cloudflare-dns) step_cloudflare_dns ;;
-    *) echo "Usage: $0 <prepare|duckdns|dns-check|certbot-dryrun|docker|netbird-server|api-init|cert|nginx|routing-peer|admin-user|checks|print-ipv6|cloudflare-dns>"; exit 2 ;;
+    *) echo "Usage: $0 <prepare|duckdns|dns-check|certbot-dryrun|docker|netbird-server|api-init|restore-data|cert|nginx|routing-peer|admin-user|guard|finish|wait-ready|checks|print-ipv6|cloudflare-dns>"; exit 2 ;;
 esac

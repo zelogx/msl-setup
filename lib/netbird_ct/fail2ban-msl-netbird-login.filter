@@ -1,0 +1,11 @@
+# Zelogx(TM) Multi-Project Secure Lab Setup - installed by 0212_configureNetBird.sh
+# as /etc/fail2ban/filter.d/msl-netbird-login.conf (REVIEW_NOTES F-44).
+# The input is /var/log/nginx/netbird.login.log: Nginx writes only the POSTs
+# of the local password login there (combined format). Counted: 401 (wrong
+# password) and 429 (refused by limit_req). Not counted: 400 (empty or broken
+# request) and the successful logins.
+# fail2ban cuts the date out of the line before it matches, so the brackets
+# of the time stamp are empty here ("[]").
+[Definition]
+failregex = ^<HOST> \S+ \S+ \[[^\]]*\] "POST /oauth2/auth/local/login[^"]*" (?:401|429) 
+ignoreregex =

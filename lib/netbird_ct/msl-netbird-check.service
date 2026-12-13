@@ -1,0 +1,8 @@
+[Unit]
+Description=MSL Setup: daily check of the NetBird server (msl-netbird-check)
+Wants=network-online.target
+After=network-online.target docker.service nginx.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/msl-netbird-check

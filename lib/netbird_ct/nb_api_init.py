@@ -15,7 +15,8 @@
 # Main functions/commands used:
 #   - Api: HTTP client of http://127.0.0.1:8081 (urllib)
 #   - setup_owner: POST /api/setup (create_pat) -> owner and PAT
-#   - init_objects: settings, Default policy, groups, DNS, posture check,
+#   - init_objects: settings (with the peer login expiration of 30 days,
+#     REVIEW_NOTES F-49), Default policy, groups, DNS, posture check,
 #     networks / resources / routers, policies, setup key
 #   - verify: read everything again and check it
 #   - revoke_pat: DELETE the PAT, then check that it answers 404
@@ -38,6 +39,9 @@
 #   - The CT is created again when 02 runs again, so this runs only on a new
 #     server: no idempotency handling.
 #   - Requests and fields: NetBird plan, progress file "0-3" (2026-11-30).
+#   - Restored data (REVIEW_NOTES F-56) skips this script: it keeps the
+#     settings of the earlier server, the login expiration included (F-58;
+#     no notice in v2.2.1, user decision 2026-12-13).
 #   - DNS zone (REVIEW_NOTES F-32): the zone <domain> for the peers of MSL
 #     admins with one record, admin.<domain> -> PT_IG_IP, so that the
 #     dashboard and the API of admin.<domain> reach the CT through NetBird.
@@ -71,6 +75,10 @@ G_ROUTING = "MSL Routing Peers"
 ADMIN_LAN_NET = "MSL Admin LAN"
 DNS_ZONE_NAME = "MSL admin dashboard"
 DNS_RECORD_TTL = 300
+# Peer login expiration (REVIEW_NOTES F-49, user decision 2026-12-13): the
+# peers of people log in again after 30 days (NetBird default: 24 hours).
+# The routing peer (setup key) is not affected.
+PEER_LOGIN_EXPIRATION = 30 * 86400
 
 
 class InitError(Exception):
@@ -210,8 +218,11 @@ def init_settings(api, v):
     settings["network_range"] = v["VPN_POOL"]
     settings["groups_propagation_enabled"] = True
     settings["ipv6_enabled_groups"] = []
+    settings["peer_login_expiration_enabled"] = True
+    settings["peer_login_expiration"] = PEER_LOGIN_EXPIRATION
     api.call("PUT", "/api/accounts/%s" % acc["id"], {"settings": settings})
-    log("settings: network range %s, group propagation on, IPv6 overlay off" % v["VPN_POOL"])
+    log("settings: network range %s, group propagation on, IPv6 overlay off, peer login expiration %d days"
+        % (v["VPN_POOL"], PEER_LOGIN_EXPIRATION // 86400))
     return acc["id"]
 
 
@@ -349,6 +360,9 @@ def verify(api, user_id, v, created):
         errors.append("groups_propagation_enabled is not true")
     if s.get("ipv6_enabled_groups"):
         errors.append("ipv6_enabled_groups is not empty")
+    if s.get("peer_login_expiration_enabled") is not True or s.get("peer_login_expiration") != PEER_LOGIN_EXPIRATION:
+        errors.append("peer login expiration is %s / %s, expected on / %d s"
+                      % (s.get("peer_login_expiration_enabled"), s.get("peer_login_expiration"), PEER_LOGIN_EXPIRATION))
 
     _, groups = api.call("GET", "/api/groups")
     names = sorted(x["name"] for x in groups if x["name"].startswith("MSL "))

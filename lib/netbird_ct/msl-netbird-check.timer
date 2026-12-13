@@ -1,0 +1,10 @@
+[Unit]
+Description=MSL Setup: check the NetBird server once a day (REVIEW_NOTES F-51)
+
+[Timer]
+OnCalendar=*-*-* 05:30:00
+RandomizedDelaySec=1h
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -21,7 +21,7 @@
 #
 # Usage:
 #   python3 nb_patch.py --dir /opt/netbird --domain <domain> --port <NB_TCP_PORT>
-#                       --subnet <subnet> --gateway <gateway>
+#                       --subnet <subnet> --gateway <gateway> [--timezone <zone>]
 #
 # Notes:
 #   - getting-started.sh is the latest release, so its output may change. Each
@@ -33,6 +33,17 @@
 #     dashboardPostLogoutRedirectURIs; NetBird adds the issuer domain to the
 #     logout list itself, and the variants with and without the slash). The clients, the IdP (issuer)
 #     and the gRPC endpoint stay on the domain.
+#   - Container logs (REVIEW_NOTES F-46): the logging options of every service
+#     (json-file, 500m x 2 from getting-started.sh) become LOG_MAX_SIZE x
+#     LOG_MAX_FILE, so that the logs fit in the small disk of the CT. The
+#     options of the compose file win over /etc/docker/daemon.json, so they
+#     are rewritten here (daemon.json is not written: nothing else runs in
+#     Docker in the CT).
+#   - Time zone (REVIEW_NOTES F-47): with --timezone (the zone of the CT, the
+#     one of the host by pct create --timezone host), the override also sets
+#     TZ for both containers, and mounts the zoneinfo of the CT read-only in
+#     netbird-server (its image has none). Their logs then use the time of
+#     the host logs. Nothing is added for UTC or an empty zone.
 #   - The subnet and gateway are the ones Docker chose on the first start
 #     (they do not overlap the networks of the host). Pinning them keeps the
 #     trusted proxy address (the gateway) valid after "docker compose down".
@@ -47,6 +58,10 @@ import tempfile
 
 STUN_URI = "stun:stun.l.google.com:19302"
 OVERRIDE_FILE = "docker-compose.override.yml"
+LOG_MAX_SIZE = "10m"
+LOG_MAX_FILE = "3"
+ZONEINFO_DIR = "/usr/share/zoneinfo"
+UTC_ZONES = ("", "UTC", "Etc/UTC", "Etc/Universal", "Universal", "Zulu", "Etc/Zulu")
 
 
 class PatchError(Exception):
@@ -160,8 +175,24 @@ def verify_dashboard_env(text, dom, port):
     require(text, r'^AUTH_AUTHORITY=https://%s:%s/oauth2$' % (d, port), "AUTH_AUTHORITY")
 
 
+def replace_per_service(text, pattern, repl, what):
+    """Replace a regex (MULTILINE) that must match once per logging: block."""
+    blocks = len(re.findall(r'^[ ]+logging:$', text, flags=re.MULTILINE))
+    if blocks == 0:
+        raise PatchError("%s: no logging: block in docker-compose.yml" % what)
+    new, count = re.subn(pattern, repl, text, flags=re.MULTILINE)
+    if count != blocks:
+        raise PatchError("%s: expected %d matches (one per logging: block), found %d (pattern: %s)"
+                         % (what, blocks, count, pattern))
+    return new
+
+
 def patch_compose(text):
-    return replace_once(text, r"^[ ]*- '3478:3478/udp'\n", "", "docker-compose.yml STUN port")
+    text = replace_once(text, r"^[ ]*- '3478:3478/udp'\n", "", "docker-compose.yml STUN port")
+    text = replace_per_service(text, r'^([ ]+max-size:[ ]*)"[^"\n]*"$', r'\g<1>"%s"' % LOG_MAX_SIZE,
+                               "docker-compose.yml logging max-size")
+    return replace_per_service(text, r'^([ ]+max-file:[ ]*)"[^"\n]*"$', r'\g<1>"%s"' % LOG_MAX_FILE,
+                               "docker-compose.yml logging max-file")
 
 
 def verify_compose(text):
@@ -169,10 +200,16 @@ def verify_compose(text):
     require(text, r"^[ ]*- '127\.0\.0\.1:8080:80'$", "dashboard bound to 127.0.0.1:8080")
     require(text, r"^[ ]*- '127\.0\.0\.1:8081:80'$", "server bound to 127.0.0.1:8081")
     require(text, r'^networks:\n  netbird:', "network netbird")
+    blocks = len(re.findall(r'^[ ]+logging:$', text, flags=re.MULTILINE))
+    for key, value in (("max-size", LOG_MAX_SIZE), ("max-file", LOG_MAX_FILE)):
+        values = re.findall(r'^[ ]+%s:[ ]*"([^"\n]*)"$' % key, text, flags=re.MULTILINE)
+        if len(values) != blocks or any(v != value for v in values):
+            raise PatchError("check failed: logging %s is %s in %d logging: blocks (expected %s in each)"
+                             % (key, values, blocks, value))
 
 
-def override_text(subnet, gw):
-    return ("# MSL Setup: pin the subnet of the NetBird network. Its gateway is the\n"
+def override_text(subnet, gw, tz=""):
+    text = ("# MSL Setup: pin the subnet of the NetBird network. Its gateway is the\n"
             "# trusted reverse proxy address in config.yaml (trustedHTTPProxies,\n"
             "# trustedPeers), so it must not change when the network is created again.\n"
             "networks:\n"
@@ -181,6 +218,30 @@ def override_text(subnet, gw):
             "      config:\n"
             "        - subnet: \"%s\"\n"
             "          gateway: \"%s\"\n" % (subnet, gw))
+    if tz:
+        text += ("# MSL Setup: the time zone of the CT (the one of the host) for the logs\n"
+                 "# of the containers; netbird-server has no zoneinfo of its own.\n"
+                 "services:\n"
+                 "  netbird-server:\n"
+                 "    environment:\n"
+                 "      TZ: \"%s\"\n"
+                 "    volumes:\n"
+                 "      - %s:%s:ro\n"
+                 "  dashboard:\n"
+                 "    environment:\n"
+                 "      TZ: \"%s\"\n" % (tz, ZONEINFO_DIR, ZONEINFO_DIR, tz))
+    return text
+
+
+def check_timezone(tz):
+    """The zone to set, or "" for UTC / none. Must be a zone of ZONEINFO_DIR."""
+    if tz in UTC_ZONES:
+        return ""
+    if not re.fullmatch(r'[A-Za-z0-9_+-]+(/[A-Za-z0-9_+-]+)*', tz) or ".." in tz:
+        raise PatchError("bad time zone %s" % tz)
+    if not os.path.isfile(os.path.join(ZONEINFO_DIR, tz)):
+        raise PatchError("time zone %s not found in %s" % (tz, ZONEINFO_DIR))
+    return tz
 
 
 def main():
@@ -190,6 +251,7 @@ def main():
     p.add_argument("--port", required=True, type=int)
     p.add_argument("--subnet", required=True)
     p.add_argument("--gateway", required=True)
+    p.add_argument("--timezone", default="")
     a = p.parse_args()
 
     try:
@@ -201,6 +263,7 @@ def main():
             raise PatchError("bad port %d" % a.port)
         if not re.fullmatch(r'[A-Za-z0-9.-]+', a.domain):
             raise PatchError("bad domain %s" % a.domain)
+        tz = check_timezone(a.timezone)
 
         paths = {n: os.path.join(a.dir, n) for n in ("config.yaml", "dashboard.env", "docker-compose.yml")}
         texts = {n: read(p_) for n, p_ in paths.items()}
@@ -217,14 +280,14 @@ def main():
         for n, t in new.items():
             write_keep_mode(paths[n], t)
             log("rewrote %s" % n)
-        write_keep_mode(override, override_text(str(net), str(gw)), 0o644)
-        log("wrote %s (subnet %s, gateway %s)" % (OVERRIDE_FILE, net, gw))
+        write_keep_mode(override, override_text(str(net), str(gw), tz), 0o644)
+        log("wrote %s (subnet %s, gateway %s, time zone %s)" % (OVERRIDE_FILE, net, gw, tz or "UTC"))
 
         # Read back and check
         verify_config(read(paths["config.yaml"]), a.domain, a.port, str(gw))
         verify_dashboard_env(read(paths["dashboard.env"]), a.domain, a.port)
         verify_compose(read(paths["docker-compose.yml"]))
-        if read(override) != override_text(str(net), str(gw)):
+        if read(override) != override_text(str(net), str(gw), tz):
             raise PatchError("%s differs after writing" % OVERRIDE_FILE)
         log("all rewrites checked")
     except (PatchError, OSError, ValueError) as e:

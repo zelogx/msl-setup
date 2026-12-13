@@ -1,0 +1,569 @@
+#!/bin/bash
+################################################################################
+# Zelogx™ Multi-Project Secure Lab Setup
+#
+# © 2026 Zelogx. Zelogx™ and the Zelogx logo are trademarks
+# of the Zelogx Project. All other marks are property of their respective owners.
+#
+# Filename: mslnb
+# Purpose: Maintenance command of the NetBird server (the NetBird CT made by
+#          02_vpnSetup.sh with VPN_TYPE=netbird). Run on the Proxmox host as
+#          root; the operations in the CT are done with pct exec.
+#
+# Main functions/commands used:
+#   - status: state of the CT, versions, certificates, the last daily check,
+#             the last runs of the timers, disk, update snapshots
+#   - check:  msl-netbird-check in the CT (its output and exit code)
+#   - update: update the OS (with Docker and the NetBird client), the NetBird
+#             images and certbot in one snapshot; roll back when NetBird does
+#             not work after it (REVIEW_NOTES F-55)
+#   - country: the allowed countries of the access guard (list, add, del,
+#             on, off, update: the country data again; REVIEW_NOTES F-45)
+#   - unban:  lift the ban of a source (fail2ban and the ban set; F-44)
+#   - help:   usage
+#
+# Dependencies:
+#   - bash, pct, pvesh, jq, hostname
+#   - /var/lib/mslsetup/netbird.env (CTID, INSTALL_DIR, NB_DOMAIN, NB_TCP_PORT,
+#     NB_CERT_MODE; written by 0212_configureNetBird.sh, removed with the CT
+#     by 0211_createNetBirdCT.sh)
+#
+# Usage:
+#   mslnb status
+#   mslnb check
+#   mslnb update [-y]
+#   mslnb country <list|add CC...|del CC...|on|off|update>
+#   mslnb unban <IP>
+#   mslnb help
+#
+# Notes:
+#   - Standalone (does not source lib/*.sh), English messages, console only
+#     (as mslcm and msldhcp). Installed as /usr/local/bin/mslnb by 0212.
+#   - The CT must be on this node and running: a CT on another node is not
+#     touched (as 02 and 99, REVIEW_NOTES F-37); move it back first.
+#   - The scripts in the CT (msl-netbird-check, msl-netbird-update,
+#     msl-netbird-guard) are
+#     internal: use this command instead of logging in to the CT (NetBird
+#     hardening plan).
+#   - update keeps one snapshot (msl-nbupdate-<date>-<time>) until the next
+#     update; snapshots of other names are not touched. Longer: back up the
+#     CT with a backup job of Proxmox.
+################################################################################
+
+set -euo pipefail
+
+readonly NB_ENV=/var/lib/mslsetup/netbird.env
+readonly CT_CHECK_BIN=/usr/local/sbin/msl-netbird-check
+readonly CT_UPDATE_BIN=/usr/local/sbin/msl-netbird-update
+readonly CT_GUARD_BIN=/usr/local/sbin/msl-netbird-guard
+readonly SNAP_PREFIX=msl-nbupdate-
+# Seconds to wait until NetBird works: before the update (it should already),
+# and after the update or the rollback (start of the containers / the CT)
+readonly VERIFY_BEFORE_SECONDS=30
+readonly VERIFY_AFTER_SECONDS=180
+
+################################################################################
+# Function: log_info / log_warn / log_error
+# Description: Console messages (info on stdout, warnings and errors on
+#              stderr)
+################################################################################
+log_info() {
+    printf '[INFO] %s\n' "$*"
+}
+log_warn() {
+    printf '[WARN] %s\n' "$*" >&2
+}
+log_error() {
+    printf '[ERROR] %s\n' "$*" >&2
+}
+
+################################################################################
+# Function: die
+# Description: Print an error and exit 1
+################################################################################
+die() {
+    log_error "$*"
+    exit 1
+}
+
+################################################################################
+# Function: require_root
+# Description: Exit when not run as root
+#
+# Main commands/functions used:
+#   - id
+################################################################################
+require_root() {
+    [[ "$(id -u)" -eq 0 ]] || die "Run this command as root."
+}
+
+################################################################################
+# Function: load_nb_env
+# Description: Read NB_ENV (written by 0212). Exits when it is missing: no
+#              NetBird server was set up on this node.
+################################################################################
+load_nb_env() {
+    [[ -r "$NB_ENV" ]] || die "${NB_ENV} not found: no NetBird server set up by ./02_vpnSetup.sh on this node."
+    # shellcheck source=/dev/null
+    source "$NB_ENV"
+    [[ "${CTID:-}" =~ ^[0-9]+$ ]] || die "CTID is not set in ${NB_ENV}"
+    [[ -n "${NB_DOMAIN:-}" ]] || die "NB_DOMAIN is not set in ${NB_ENV}"
+}
+
+################################################################################
+# Function: ct_node
+# Description: The node of the CT in the cluster (empty if it does not exist)
+#
+# Main commands/functions used:
+#   - pvesh get /cluster/resources, jq
+################################################################################
+ct_node() {
+    pvesh get /cluster/resources --type vm --output-format json 2>/dev/null \
+        | jq -r --arg id "$CTID" '.[] | select((.vmid | tostring) == $id and .type == "lxc") | .node' \
+        | head -n 1
+}
+
+################################################################################
+# Function: require_ct_here
+# Description: The CT exists, is on this node and is running. Otherwise stop
+#              (nothing changed) with what to do.
+#
+# Main commands/functions used:
+#   - ct_node, hostname, pct status
+################################################################################
+require_ct_here() {
+    local node local_node status
+    node="$(ct_node)"
+    local_node="$(hostname)"
+    [[ -n "$node" ]] || die "The NetBird CT ${CTID} does not exist (run ./02_vpnSetup.sh in ${INSTALL_DIR:-the MSL Setup directory})."
+    if [[ "$node" != "$local_node" ]]; then
+        log_error "The NetBird CT ${CTID} is on node ${node}, not on this node (${local_node}). Nothing was changed."
+        log_error "Move it back first: on ${node}, run: pct migrate ${CTID} ${local_node} --restart"
+        exit 1
+    fi
+    status="$(pct status "$CTID" 2>/dev/null | awk '{print $2}')"
+    [[ "$status" == "running" ]] || die "The NetBird CT ${CTID} is ${status:-unknown}, not running. Start it first: pct start ${CTID}"
+}
+
+################################################################################
+# Function: ct_run
+# Description: Run a command in the CT (LANG=C.UTF-8). The environment of
+#              the host is not passed (pct exec would pass it): a variable is
+#              given only by an explicit NAME=value before the command.
+#
+# Main commands/functions used:
+#   - pct exec
+################################################################################
+ct_run() {
+    pct exec "$CTID" -- env -i HOME=/root LANG=C.UTF-8 LC_ALL=C.UTF-8 \
+        PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin "$@"
+}
+
+################################################################################
+# Function: cmd_check
+# Description: msl-netbird-check in the CT; its exit code is returned
+#              (0: no NG, 1: at least one NG)
+################################################################################
+cmd_check() {
+    require_root
+    load_nb_env
+    require_ct_here
+    local rc=0
+    ct_run "$CT_CHECK_BIN" || rc=$?
+    return "$rc"
+}
+
+################################################################################
+# Function: cmd_status
+# Description: Summary of the NetBird server: the CT, the versions, the days
+#              left of the certificates, the last daily check, the last runs
+#              of the timers, the access guard (allowed countries, stopped
+#              packets, banned sources), the disk and the update snapshots.
+#              Read only.
+#
+# Main commands/functions used:
+#   - ct_run (docker, netbird, openssl, journalctl, systemctl, df)
+#   - pct listsnapshot
+################################################################################
+cmd_status() {
+    require_root
+    load_nb_env
+    require_ct_here
+    local snaps snap
+    echo "NetBird server: https://${NB_DOMAIN}:${NB_TCP_PORT:-?} (CT ${CTID} on $(hostname), running)"
+    # shellcheck disable=SC2016  # expanded in the CT
+    ct_run bash -c '
+        img() { docker image inspect "$1" --format "{{.Created}}" 2>/dev/null | cut -c1-19 | tr T " " || echo "?"; }
+        echo "Versions:"
+        echo "  netbird-server image: $(img netbirdio/netbird-server:latest)"
+        echo "  dashboard image:      $(img netbirdio/dashboard:latest)"
+        echo "  NetBird client:       $(netbird version 2>/dev/null | head -n 1 || echo "?")"
+        echo "  Docker:               $(docker version --format "{{.Server.Version}}" 2>/dev/null || echo "?")"
+        echo "  OS:                   $(. /etc/os-release && echo "$PRETTY_NAME")"
+        echo "Containers:"
+        (cd /opt/netbird && docker compose ps --format "{{.Service}}: {{.Status}}") 2>/dev/null | sed "s/^/  /" || echo "  ?"
+        echo "Routing peer:"
+        netbird status 2>/dev/null | grep -E "^(Management|Signal|NetBird IP):" | sed "s/^/  /" || echo "  ?"
+        echo "Certificates:"
+        tls_dir="$(sed -n "s/^TLS_DIR=//p" /etc/msl-netbird/check.env 2>/dev/null)"
+        dom="$(sed -n "s/^NB_DOMAIN=//p" /etc/msl-netbird/check.env 2>/dev/null)"
+        for name in "$dom" "admin.$dom"; do
+            crt="${tls_dir:-/etc/letsencrypt/live}/${name}/fullchain.pem"
+            if end="$(openssl x509 -in "$crt" -noout -enddate 2>/dev/null | cut -d= -f2)"; then
+                echo "  ${name}: until $(date -d "$end" "+%Y-%m-%d %H:%M %Z") ($(( ( $(date -d "$end" +%s) - $(date +%s) ) / 86400 )) days left)"
+            else
+                echo "  ${name}: not found (${crt})"
+            fi
+        done
+        echo "Daily check (msl-netbird-check.timer):"
+        last="$(journalctl -u msl-netbird-check.service -o short-iso --no-pager 2>/dev/null | grep -E "Result: [0-9]+ NG" | tail -n 1)"
+        if [[ -n "$last" ]]; then
+            ts="${last%% *}"
+            echo "  last:  $(date -d "$ts" "+%Y-%m-%d %H:%M:%S %Z" 2>/dev/null || echo "$ts") Result:${last##*Result:}"
+        else
+            echo "  last:  none yet"
+        fi
+        if systemctl is-enabled -q msl-netbird-check.timer 2>/dev/null; then
+            echo "  next:  $(systemctl list-timers msl-netbird-check.timer --no-legend 2>/dev/null | awk "{print \$1, \$2, \$3, \$4}")"
+        else
+            echo "  next:  the timer is not enabled (02 of an earlier version)"
+        fi
+        # From the journal (kept over a restart of the CT), as the daily check
+        echo "Timers (last run: result):"
+        for u in msl-netbird-check msl-certbot-renew msl-duckdns-update msl-cloudflare-dns msl-netbird-guard-update apt-daily-upgrade; do
+            systemctl cat "${u}.service" >/dev/null 2>&1 || continue
+            printf "  %-24s %s\n" "$u" "$(msl-netbird-check --last-run "${u}.service" 2>/dev/null || echo "?")"
+        done
+        echo "Access guard (mslnb country list):"
+        if [[ -x /usr/local/sbin/msl-netbird-guard ]]; then
+            /usr/local/sbin/msl-netbird-guard status 2>&1 || true
+        else
+            echo "  not installed (02 of an earlier version)"
+        fi
+        echo "Disk: $(df -h / | awk "NR == 2 {print \"used \" \$3 \" / \" \$2 \" (\" \$5 \")\"}")"
+    ' || log_warn "Part of the state could not be read in CT ${CTID}"
+    snaps="$(update_snapshots)"
+    echo "Update snapshots (${SNAP_PREFIX}*): ${snaps:-none}"
+    for snap in $snaps; do
+        snapshot_migration_note "$snap"
+    done
+}
+
+################################################################################
+# Function: update_snapshots
+# Description: The snapshots of mslnb update of the CT (one per line)
+#
+# Main commands/functions used:
+#   - pct listsnapshot
+################################################################################
+update_snapshots() {
+    pct listsnapshot "$CTID" 2>/dev/null | grep -oE "${SNAP_PREFIX}[0-9-]+" || true
+}
+
+################################################################################
+# Function: local_storages
+# Description: The storages of the volumes of the CT (rootfs, mpN) that are
+#              not shared (LVM-thin, ZFS, ...; one per line). Proxmox cannot
+#              move such a volume to another node while it has a snapshot.
+#
+# Main commands/functions used:
+#   - pct config, pvesh get /nodes/<node>/storage, jq
+################################################################################
+local_storages() {
+    local ids shared
+    # "rootfs: local-lvm:vm-100-disk-0,size=8G" -> local-lvm (bind mounts start with /)
+    ids="$(pct config "$CTID" 2>/dev/null | sed -nE 's/^(rootfs|mp[0-9]+): ([^/:,][^:,]*):.*/\2/p' | sort -u)"
+    [[ -n "$ids" ]] || return 0
+    shared="$(pvesh get "/nodes/$(hostname)/storage" --output-format json 2>/dev/null \
+        | jq -r '.[] | select((.shared // 0) == 1) | .storage')" || return 0
+    grep -vxF -f <(printf '%s\n' "$shared") <<<"$ids" || true
+}
+
+################################################################################
+# Function: snapshot_migration_note
+# Description: For a snapshot of mslnb update on a local storage: print that
+#              it keeps the CT from being moved to another node, and how to
+#              delete it. Nothing for a shared storage (Ceph RBD, ...).
+################################################################################
+snapshot_migration_note() {
+    local snap="$1" storages
+    storages="$(local_storages | paste -sd, -)"
+    [[ -n "$storages" ]] || return 0
+    echo "Note: while snapshot ${snap} exists, the CT cannot be moved to another node (local storage: ${storages})."
+    echo "      Before moving it, delete the snapshot: pct delsnapshot ${CTID} ${snap}"
+}
+
+################################################################################
+# Function: rollback_update
+# Description: Go back to the snapshot after a failed update: pct rollback
+#              (stops the CT) and start, then check that NetBird works again.
+#              Exits 1 in every case.
+#
+# Main commands/functions used:
+#   - pct rollback --start 1, ct_run msl-netbird-update verify
+################################################################################
+rollback_update() {
+    local snap="$1" out
+    trap - INT TERM
+    log_error "The update failed. Rolling back CT ${CTID} to snapshot ${snap}..."
+    # The output (warnings of LVM about the thin pool, ...) only on failure
+    if ! out="$(pct rollback "$CTID" "$snap" --start 1 2>&1)"; then
+        printf '%s\n' "$out" >&2
+        log_error "The rollback failed. Do it by hand: pct rollback ${CTID} ${snap} --start 1"
+        exit 1
+    fi
+    if ct_run "$CT_UPDATE_BIN" verify "$VERIFY_AFTER_SECONDS"; then
+        log_error "Rolled back: CT ${CTID} is as before the update and NetBird works. Nothing was updated."
+    else
+        log_error "Rolled back to ${snap}, but NetBird does not work yet. Check: mslnb status"
+    fi
+    log_error "The snapshot ${snap} is kept. Output of the update: see above; packages: /var/log/msl-apt.log in the CT."
+    exit 1
+}
+
+################################################################################
+# Function: cmd_update
+# Description: Update the NetBird server in one snapshot (REVIEW_NOTES F-55):
+#              1. NetBird works now (else stop, nothing changed)
+#              2. list what would be updated (msl-netbird-update plan);
+#                 nothing: stop, the snapshots stay
+#              3. confirm (-y: no question)
+#              4. delete the previous msl-nbupdate-* and take a new one
+#              5. update (packages, certbot, images); restart the CT if a
+#                 package asks for it
+#              6. NetBird works (else roll back)
+#              7. prune the old images, show the versions before / after and
+#                 the result of msl-netbird-check (shown only: an NG does not
+#                 roll back, user decision 2026-12-13)
+#
+# Main commands/functions used:
+#   - ct_run msl-netbird-update, pct snapshot / delsnapshot / reboot,
+#     rollback_update, ct_run msl-netbird-check
+################################################################################
+cmd_update() {
+    local yes=false out pending old snap before after answer rc=0
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            -y|--yes) yes=true; shift ;;
+            *) usage; exit 1 ;;
+        esac
+    done
+    require_root
+    load_nb_env
+    require_ct_here
+    ct_run test -x "$CT_UPDATE_BIN" \
+        || die "${CT_UPDATE_BIN} is not in CT ${CTID} (made by an earlier version). Run ./02_vpnSetup.sh again in ${INSTALL_DIR:-the MSL Setup directory}."
+
+    log_info "Checking that NetBird works before the update..."
+    if ! ct_run "$CT_UPDATE_BIN" verify "$VERIFY_BEFORE_SECONDS"; then
+        die "NetBird does not work now: nothing was changed. Check it first: mslnb status"
+    fi
+
+    log_info "Looking for updates (nothing is changed yet)..."
+    out="$(ct_run "$CT_UPDATE_BIN" plan)" || { printf '%s\n' "$out"; die "Could not check for updates: nothing was changed."; }
+    pending="$(sed -n 's/^PENDING=//p' <<<"$out" | tail -n 1)"
+    grep -v '^PENDING=' <<<"$out"
+    if [[ ! "$pending" =~ ^[0-9]+$ ]]; then
+        die "Could not check for updates: nothing was changed."
+    fi
+    if [[ "$pending" -eq 0 ]]; then
+        log_info "Nothing to update. Nothing was changed (the snapshots are kept)."
+        return 0
+    fi
+
+    if ! $yes; then
+        echo "NetBird stops for a short time during the update (the CT may restart)."
+        echo "A snapshot is taken first; the previous ${SNAP_PREFIX}* snapshot is deleted."
+        answer=""
+        read -r -p "Update now? [y/N] " answer || true
+        if [[ ! "$answer" =~ ^[Yy]$ ]]; then
+            log_info "Cancelled. Nothing was changed."
+            return 0
+        fi
+    fi
+
+    for old in $(update_snapshots); do
+        log_info "Deleting the previous snapshot ${old}..."
+        pct delsnapshot "$CTID" "$old" || die "Could not delete snapshot ${old}: nothing was updated."
+    done
+    snap="${SNAP_PREFIX}$(date +%Y%m%d-%H%M%S)"
+    log_info "Taking snapshot ${snap}..."
+    # The output (warnings of LVM about the thin pool, ...) only on failure
+    if ! out="$(pct snapshot "$CTID" "$snap" --description "MSL Setup: before mslnb update" 2>&1)"; then
+        printf '%s\n' "$out" >&2
+        die "Could not take a snapshot of CT ${CTID} (its storage may not support snapshots): nothing was updated."
+    fi
+    trap 'log_error "Interrupted. To go back: pct rollback ${CTID} ${snap} --start 1"; exit 1' INT TERM
+
+    before="$(ct_run "$CT_UPDATE_BIN" versions 2>/dev/null || true)"
+    ct_run "$CT_UPDATE_BIN" apply || rollback_update "$snap"
+    if ct_run test -f /var/run/reboot-required; then
+        log_info "A package asks for a restart: restarting CT ${CTID}..."
+        pct reboot "$CTID" || rollback_update "$snap"
+    fi
+    log_info "Checking that NetBird works after the update (up to ${VERIFY_AFTER_SECONDS} s)..."
+    # shellcheck disable=SC2153  # set by the caller for the test of the rollback
+    ct_run MSL_NB_UPDATE_FORCE_FAIL="${MSL_NB_UPDATE_FORCE_FAIL:-}" "$CT_UPDATE_BIN" verify "$VERIFY_AFTER_SECONDS" \
+        || rollback_update "$snap"
+    trap - INT TERM
+
+    log_info "Removing the images replaced by the update: $(ct_run "$CT_UPDATE_BIN" prune 2>/dev/null || echo "failed (ignored)")"
+    after="$(ct_run "$CT_UPDATE_BIN" versions 2>/dev/null || true)"
+    echo "Versions (before -> after):"
+    paste -d '\t' <(cut -d: -f1 <<<"$after") <(cut -d: -f2- <<<"$before") <(cut -d: -f2- <<<"$after") \
+        | awk -F '\t' '{ if ($2 == $3) printf "  %s:%s\n", $1, $3; else printf "  %s:%s ->%s\n", $1, $2, $3 }'
+    echo "Checks of the protections (msl-netbird-check; shown only, an NG does not roll back):"
+    ct_run "$CT_CHECK_BIN" | grep -E '^(NG|WARN|Result:)' | sed 's/^/  /' || rc=$?
+    log_info "Updated. Snapshot ${snap} is kept until the next update (to go back: pct rollback ${CTID} ${snap} --start 1)."
+    snapshot_migration_note "$snap"
+    if [[ "$rc" -ne 0 ]]; then
+        log_warn "msl-netbird-check found an NG above: NetBird works, but check whether a setting was changed on purpose (mslnb check)."
+    fi
+}
+
+################################################################################
+# Function: require_guard
+# Description: The access guard is in the CT (made by 02 of v2.2.1 or later)
+################################################################################
+require_guard() {
+    ct_run test -x "$CT_GUARD_BIN" \
+        || die "The access guard is not in CT ${CTID} (made by an earlier version). Run ./02_vpnSetup.sh again in ${INSTALL_DIR:-the MSL Setup directory}."
+}
+
+################################################################################
+# Function: cmd_country
+# Description: The allowed countries of the access guard (REVIEW_NOTES F-45):
+#              list; add / del two-letter codes; on / off (the country
+#              restriction; off keeps the list); update (download the country
+#              data of the RIRs again and reload). A change is applied at once
+#              to new connections (connections already open are kept).
+#
+# Main commands/functions used:
+#   - ct_run msl-netbird-guard country / refresh
+################################################################################
+cmd_country() {
+    local sub="${1:-}" rc=0
+    case "$sub" in
+        list|on|off|update) [[ $# -eq 1 ]] || { usage; exit 1; } ;;
+        add|del) [[ $# -ge 2 ]] || { usage; exit 1; } ;;
+        *) usage; exit 1 ;;
+    esac
+    require_root
+    load_nb_env
+    require_ct_here
+    require_guard
+    if [[ "$sub" == "update" ]]; then
+        log_info "Downloading the country data of the RIRs again (about 50 MB)..."
+        ct_run "$CT_GUARD_BIN" refresh || rc=$?
+        [[ "$rc" -eq 0 ]] || log_error "The update failed: the previous country data and rules are kept."
+        ct_run "$CT_GUARD_BIN" country list || true
+        return "$rc"
+    fi
+    shift
+    ct_run "$CT_GUARD_BIN" country "$sub" "$@" || rc=$?
+    [[ "$rc" -eq 0 || "$sub" == "list" ]] || log_error "Nothing was changed."
+    return "$rc"
+}
+
+################################################################################
+# Function: cmd_unban
+# Description: Lift the ban of a source (REVIEW_NOTES F-44): fail2ban forgets
+#              it (fail2ban-client unban) and it leaves the ban set of the
+#              table inet msl_guard
+#
+# Main commands/functions used:
+#   - python3 (address check), ct_run fail2ban-client / msl-netbird-guard
+################################################################################
+cmd_unban() {
+    local ip="${1:-}"
+    [[ $# -eq 1 ]] || { usage; exit 1; }
+    python3 -c 'import ipaddress, sys; ipaddress.ip_address(sys.argv[1])' "$ip" 2>/dev/null \
+        || die "Not an IP address: ${ip}"
+    require_root
+    load_nb_env
+    require_ct_here
+    require_guard
+    local n
+    # fail2ban-client prints the number of addresses it unbanned; its action
+    # already removes the address from the ban set, so the guard would then
+    # report "was not banned"
+    n="$(ct_run fail2ban-client unban "$ip" 2>/dev/null)" || n=0
+    if [[ "$n" =~ ^[1-9][0-9]*$ ]]; then
+        ct_run "$CT_GUARD_BIN" unban "$ip" >/dev/null 2>&1 || true
+        echo "Unbanned ${ip} (fail2ban and the access guard)"
+    else
+        ct_run "$CT_GUARD_BIN" unban "$ip"
+    fi
+}
+
+################################################################################
+# Function: usage
+# Description: Print the usage
+################################################################################
+usage() {
+    cat <<'EOF'
+Usage: mslnb <command>
+
+Maintenance of the NetBird server made by MSL Setup (run on the Proxmox host
+where ./02_vpnSetup.sh created it, as root).
+
+Commands:
+  status   Show the state: versions, certificates, the last daily check,
+           the timers, the access guard, the disk
+  check    Check the NetBird server (msl-netbird-check in the CT).
+           Exit code 0: no NG, 1: at least one NG
+  update   Update the OS (with Docker and the NetBird client), the NetBird
+           images and certbot. Shows what would be updated and asks first
+           (-y: do not ask). A snapshot (msl-nbupdate-*) is taken before and
+           kept until the next update; if NetBird does not work after the
+           update, the CT is rolled back to it.
+  country list         Show the allowed countries of the access guard
+  country add CC...    Allow countries (two-letter codes, e.g. mslnb country add PH)
+  country del CC...    Remove countries (the last one stays: use off)
+  country off | on     Stop / restart the country restriction (the list is kept)
+  country update       Download the country data again (done once a month)
+           Connections to the NetBird port from other countries are refused.
+           The LAN, the NetBird network and the private addresses always pass.
+  unban IP             Lift the ban of a source that failed the login too often
+  help     Show this help
+EOF
+}
+
+################################################################################
+# Function: main
+# Description: Dispatch the subcommand
+################################################################################
+main() {
+    local subcmd="${1:-}"
+    case "$subcmd" in
+        status)
+            shift
+            cmd_status "$@"
+            ;;
+        check)
+            shift
+            cmd_check "$@"
+            ;;
+        update)
+            shift
+            cmd_update "$@"
+            ;;
+        country)
+            shift
+            cmd_country "$@"
+            ;;
+        unban)
+            shift
+            cmd_unban "$@"
+            ;;
+        -h|--help|help)
+            usage
+            ;;
+        *)
+            usage
+            exit 1
+            ;;
+    esac
+}
+
+main "$@"

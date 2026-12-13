@@ -56,6 +56,15 @@ readonly MSL_ENV_VERSION="2"
 # Record of the VPN server created by 02 (VMID=<id> and VPN_TYPE=<type>; a
 # single number is the former format of a Pritunl VM). See vpn_record_read.
 readonly MSL_VPN_RECORD_FILE="${PROJECT_ROOT}/.last_created_vmid"
+# The maintenance command of the NetBird server and what it reads (installed
+# by 0212, removed with the CT by 0211). Not in /etc/pve/mslsetup/: 0103
+# --restore (every run of 01) empties that directory.
+readonly MSL_NB_CMD=/usr/local/bin/mslnb
+readonly MSL_NB_HOST_ENV=/var/lib/mslsetup/netbird.env
+# The data of the NetBird server saved before its CT is removed (REVIEW_NOTES
+# F-56): <dir>/<domain>/data.tar.gz, meta.env, owner.env (secrets: root
+# 0700 / 0600). Written by 0211, read by 0212, removed by 99.
+readonly MSL_NB_DATA_BACKUP_DIR="${PROJECT_ROOT}/nb_data_backup"
 
 # Create required directories
 mkdir -p "${BACKUP_DIR}" "${LOG_DIR}"
@@ -261,6 +270,59 @@ vpn_server_node() {
         || die "Failed to get the cluster-wide VM/CT inventory (pvesh get /cluster/resources)"
     jq -r --arg id "$vmid" --arg t "$guest_type" \
         '.[] | select((.vmid | tostring) == $id and .type == $t) | .node' <<<"$inventory" | head -n 1
+}
+
+#=============================================================================
+# Function: nb_restore_values
+# Description: The values the data of a NetBird server depends on (REVIEW_NOTES
+#              F-56: its networks, routes, DNS and the routing peer), one
+#              KEY=VALUE per line in a fixed order: the domain ($2) and the
+#              values of the .env ($1). Saved data is restored only when all
+#              of them are the same (0212); written to the CT as build.env.
+# Usage: nb_restore_values <.env file> <domain>
+# Main commands/functions used:
+#   - msl_env_file_value
+#=============================================================================
+nb_restore_values() {
+    local env="$1" domain="$2" key num i t
+    printf 'NB_DOMAIN=%s\n' "$domain"
+    for key in NB_TCP_PORT NB_UDP_PORT PT_IG_IP ML_CIDR VPN_POOL VPN_DNS_IP PJALL_CIDR NUM_PJ; do
+        printf '%s=%s\n' "$key" "$(msl_env_file_value "$env" "$key")"
+    done
+    num="$(msl_env_file_value "$env" NUM_PJ)"
+    [[ "$num" =~ ^[0-9]+$ ]] || num=0
+    for ((i = 1; i <= num; i++)); do
+        printf -v t '%02d' "$i"
+        printf 'PJ%s_CIDR=%s\n' "$t" "$(msl_env_file_value "$env" "PJ${t}_CIDR")"
+    done
+}
+
+#=============================================================================
+# Function: nb_countries_normalize
+# Description: MSL_NB_COUNTRIES (the allowed countries of the access guard of
+#              NetBird, REVIEW_NOTES F-45): two-letter codes separated by
+#              commas or spaces ("JP,PH", "jp ph") -> "JP PH"; "none" (the
+#              country restriction off) -> "none"; empty -> empty (decided by
+#              the time zone of the host). Returns 1 on an invalid value.
+#              Whether a code has address ranges is checked in the CT.
+# Usage: nb_countries_normalize <value>
+#=============================================================================
+nb_countries_normalize() {
+    local v="$1" c out=() words=()
+    v="${v//,/ }"
+    if [[ -z "${v// /}" ]]; then
+        return 0
+    fi
+    if [[ "${v,,}" =~ ^[[:space:]]*none[[:space:]]*$ ]]; then
+        echo none
+        return 0
+    fi
+    read -r -a words <<<"${v^^}"
+    for c in "${words[@]}"; do
+        [[ "$c" =~ ^[A-Z]{2}$ ]] || return 1
+        [[ " ${out[*]} " == *" ${c} "* ]] || out+=("$c")
+    done
+    echo "${out[*]}"
 }
 
 #=============================================================================

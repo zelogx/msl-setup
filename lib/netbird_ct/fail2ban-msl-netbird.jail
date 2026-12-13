@@ -1,0 +1,28 @@
+# Zelogx(TM) Multi-Project Secure Lab Setup - installed by 0212_configureNetBird.sh
+# as /etc/fail2ban/jail.d/msl-netbird.conf (read after defaults-debian.conf).
+# REVIEW_NOTES F-44: sources that keep failing the local password login of
+# NetBird are banned for a short time (a mobile carrier shares one address
+# among many users), longer when they come back (bantime.increment).
+# The exempt sources (private, loopback, PT_IG_IP, VPN_POOL, the LAN IPv6)
+# are never banned: ignorecommand asks msl-netbird-guard, the same list as
+# the exempt sets of the nftables table.
+
+# SSH listens on the MainLAN address only (exempt): the jail of the package
+# would never ban anything here
+[sshd]
+enabled = false
+
+[msl-netbird-login]
+enabled = true
+backend = auto
+logpath = /var/log/nginx/netbird.login.log
+filter = msl-netbird-login
+action = msl-netbird-guard
+ignoreself = true
+ignoreip = 127.0.0.1/8 ::1
+ignorecommand = /usr/local/sbin/msl-netbird-guard is-exempt <ip>
+findtime = 10m
+maxretry = 8
+bantime = 15m
+bantime.increment = true
+bantime.maxtime = 1d

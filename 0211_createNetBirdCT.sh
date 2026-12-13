@@ -14,6 +14,9 @@
 #   - destroy_netbird_ct: pct stop / pct destroy --purge (stops first if the
 #     CT is on another node: vpn_server_require_local, REVIEW_NOTES F-37),
 #     then removes the ARP entries of the CT's MACs (F-40)
+#   - backup_netbird_data: before the CT is destroyed, its NetBird data
+#     (databases, config.yaml, the routing peer) to nb_data_backup/<domain>/
+#     (REVIEW_NOTES F-56; 0212 restores it)
 #   - select_ct_storage: Storage for the template (vztmpl) / the CT (rootdir)
 #   - ensure_ct_template: pveam (latest ubuntu-26.04-standard, kept as a cache)
 #   - pct create / pct exec / pct push
@@ -26,16 +29,22 @@
 #   - 01_networkSetup.sh done (vpndmzvn exists)
 #
 # Usage:
-#   ./0211_createNetBirdCT.sh [en|jp] [--destroy]
+#   ./0211_createNetBirdCT.sh [en|jp] [--destroy] [--no-data-backup]
+#     --no-data-backup: do not save the NetBird data before removing the CT
+#                       (99, which removes nb_data_backup/)
 #   Environment (set by 02_vpnSetup.sh / for runs without a terminal):
 #     MSL_NB_IPV4_INBOUND=yes|no   no (DS-Lite): IPv6 is required, the port
 #                                  forward check over IPv4 is skipped
 #     MSL_CT_STORAGE / MSL_TEMPLATE_STORAGE   storages when several exist
+#     MSL_NB_SKIP_DATA_BACKUP=1    remove the CT without saving its data (a CT
+#                                  that cannot be read; not documented)
 #
 # Notes:
 #   - The CT is a black-box VPN gateway at the place of the Pritunl VM: eth0 =
 #     PT_IG_IP on vmbr0 (default route ML_GW, IPv6 by SLAAC), eth1 = PT_EG_IP
 #     on vpndmzvn with the route PJALL_CIDR via VPNDMZ_GW (NetBird plan 0.1).
+#   - The time zone of the host (--timezone host; REVIEW_NOTES F-47): the logs
+#     of the CT match logs/ of the host (the NetBird containers stay in UTC).
 #   - Unprivileged, features nesting=1,keyctl=1 and the tun device (Docker and
 #     NetBird; checked in step 0-1 of the NetBird work). No password, no ssh
 #     key: everything is done with pct exec / pct push.
@@ -54,12 +63,14 @@ cd "$SCRIPT_DIR"
 
 MSL_LANG="en"
 DESTROY_ONLY=false
+DATA_BACKUP=true
 for arg in "$@"; do
     case "$arg" in
         en|jp) MSL_LANG="$arg" ;;
         --destroy) DESTROY_ONLY=true ;;
+        --no-data-backup) DATA_BACKUP=false ;;
         *)
-            echo "Usage: $0 [en|jp] [--destroy]"
+            echo "Usage: $0 [en|jp] [--destroy] [--no-data-backup]"
             exit 1
             ;;
     esac
@@ -79,6 +90,10 @@ readonly CT_DISK_GB=8
 readonly CT_TEMPLATE_PREFIX="ubuntu-26.04-standard_"
 readonly CT_INSTALL_DIR="/root/msl-install"
 readonly PROBE_CLIENT="${SCRIPT_DIR}/lib/msl_probe.py"
+# In the root file system of the NetBird CT (REVIEW_NOTES F-56)
+readonly NB_VOLUME_DIR="var/lib/docker/volumes/netbird_netbird_data/_data"
+readonly NB_DATABASES=(store.db idp.db events.db access_logs.db)
+readonly NB_CONF_DIR="etc/msl-netbird"
 
 setup_logging "0211_createNetBirdCT"
 
@@ -93,30 +108,205 @@ ct_exec() {
 }
 
 ################################################################################
+# Function: remove_mslnb
+# Description: The maintenance command mslnb and its information about the CT
+#              (installed by 0212): they go with the CT
+################################################################################
+remove_mslnb() {
+    if [[ -e "$MSL_NB_CMD" || -e "$MSL_NB_HOST_ENV" ]]; then
+        rm -f "$MSL_NB_CMD" "$MSL_NB_HOST_ENV"
+        log_info "Removed ${MSL_NB_CMD} and ${MSL_NB_HOST_ENV}"
+    fi
+}
+
+################################################################################
+# Function: nb_owner_from_notes
+# Description: The owner e-mail and initial password in the notes of the CT
+#              (written by 0212), as OWNER_EMAIL= / OWNER_PASSWORD= lines, or
+#              nothing. Kept with the data so that the notes of a restored CT
+#              show them again (the owner is restored, not created).
+#
+# Main commands/functions used:
+#   - pvesh get /nodes/<node>/lxc/<ctid>/config, jq, grep
+################################################################################
+nb_owner_from_notes() {
+    local ctid="$1" notes email password
+    notes="$(pvesh get "/nodes/$(hostname)/lxc/${ctid}/config" --output-format json 2>/dev/null \
+        | jq -r '.description // ""' 2>/dev/null || true)"
+    email="$(grep -oP '(Account: owner \(|アカウント: owner（)\K[^)）]+' <<<"$notes" | head -n 1 || true)"
+    password="$(grep -A3 -E 'Account: owner|アカウント: owner' <<<"$notes" \
+        | grep -oP '(Initial password|初期パスワード): `\K[^`]+' | head -n 1 || true)"
+    [[ -n "$email" && -n "$password" ]] || return 0
+    printf 'OWNER_EMAIL=%s\nOWNER_PASSWORD=%s\n' "$email" "$password"
+}
+
+################################################################################
+# Function: nb_data_meta
+# Description: The values the data depends on (nb_restore_values), from the
+#              mounted root file system ($2) of the CT ($1):
+#              - CT made by this version: etc/msl-netbird/build.env (0212)
+#              - CT made by an earlier version (no build.env): the domain and
+#                the port of check.env, PT_IG_IP and ML_CIDR of eth0 of the CT,
+#                the others of the installed network (sdn_backup/.env)
+#              Prints nothing when they cannot be read.
+#
+# Main commands/functions used:
+#   - nb_restore_values, msl_env_file_value, pct config, python3 ipaddress
+################################################################################
+nb_data_meta() {
+    local ctid="$1" root="$2" check="${2}/${NB_CONF_DIR}/check.env" domain port net0 ip cidr
+    if [[ -f "${root}/${NB_CONF_DIR}/build.env" ]]; then
+        cat "${root}/${NB_CONF_DIR}/build.env"
+        return 0
+    fi
+    [[ -f "$check" && -f "$MSL_SDN_BACKUP_ENV" ]] || return 0
+    domain="$(msl_env_file_value "$check" NB_DOMAIN)"
+    port="$(msl_env_file_value "$check" NB_TCP_PORT)"
+    net0="$(pct config "$ctid" 2>/dev/null | sed -n 's/^net0: //p')"
+    ip="$(sed -nE 's/.*(^|,)ip=([0-9.]+\/[0-9]+).*/\2/p' <<<"$net0")"
+    [[ -n "$domain" && -n "$port" && -n "$ip" ]] || return 0
+    cidr="$(python3 -c 'import ipaddress, sys; print(ipaddress.ip_interface(sys.argv[1]).network)' "$ip" 2>/dev/null)" || return 0
+    nb_restore_values "$MSL_SDN_BACKUP_ENV" "$domain" | sed \
+        -e "s|^NB_TCP_PORT=.*|NB_TCP_PORT=${port}|" \
+        -e "s|^PT_IG_IP=.*|PT_IG_IP=${ip%/*}|" \
+        -e "s|^ML_CIDR=.*|ML_CIDR=${cidr}|"
+}
+
+################################################################################
+# Function: save_nb_data
+# Description: Save the NetBird data of the mounted root file system ($2) of
+#              the CT ($1) to nb_data_backup/<domain>/ (data.tar.gz: the
+#              databases of the volume, /opt/netbird/config.yaml, the
+#              routing peer /var/lib/netbird and the allowed countries of the
+#              access guard /etc/msl-netbird/guard.conf; meta.env; owner.env), each
+#              written to a temporary file first. Sets NB_DATA_RESULT:
+#              saved:<dir>, none (no data), incomplete (the setup of the CT
+#              did not finish: the previous backup is kept). Returns 1 on an
+#              error.
+#
+# Main commands/functions used:
+#   - nb_data_meta, nb_owner_from_notes, tar
+################################################################################
+save_nb_data() {
+    local ctid="$1" root="$2" meta domain dir db f owner
+    local -a files=()
+    NB_DATA_RESULT=none
+    [[ -s "${root}/${NB_VOLUME_DIR}/store.db" ]] || return 0
+    # Made by this version: build.env at the start of 0212, setup.done at its end
+    if [[ -f "${root}/${NB_CONF_DIR}/build.env" && ! -f "${root}/${NB_CONF_DIR}/setup.done" ]]; then
+        NB_DATA_RESULT=incomplete
+        return 0
+    fi
+    meta="$(nb_data_meta "$ctid" "$root")"
+    domain="$(msl_env_file_value - NB_DOMAIN <<<"$meta")"
+    if [[ ! "$domain" =~ ^[A-Za-z0-9.-]+$ ]]; then
+        NB_DATA_RESULT=incomplete
+        return 0
+    fi
+    for db in "${NB_DATABASES[@]}"; do
+        for f in "$db" "${db}-wal" "${db}-shm"; do
+            [[ -e "${root}/${NB_VOLUME_DIR}/${f}" ]] && files+=("${NB_VOLUME_DIR}/${f}")
+        done
+    done
+    [[ -s "${root}/opt/netbird/config.yaml" ]] || { log_error "No opt/netbird/config.yaml in CT ${ctid}"; return 1; }
+    [[ -d "${root}/var/lib/netbird" ]] || { log_error "No var/lib/netbird (routing peer) in CT ${ctid}"; return 1; }
+    files+=(opt/netbird/config.yaml var/lib/netbird)
+    # The allowed countries of the access guard (v2.2.1 and later; REVIEW_NOTES F-45)
+    [[ -s "${root}/${NB_CONF_DIR}/guard.conf" ]] && files+=("${NB_CONF_DIR}/guard.conf")
+    owner="$(nb_owner_from_notes "$ctid")"
+    dir="${MSL_NB_DATA_BACKUP_DIR}/${domain}"
+    (umask 077 && mkdir -p "$dir") || return 1
+    chmod 0700 "$MSL_NB_DATA_BACKUP_DIR" "$dir" || return 1
+    (umask 077
+        tar -C "$root" --owner=0 --group=0 --numeric-owner -czf "${dir}/data.tar.gz.new" "${files[@]}" \
+        && printf '%s\n' "$meta" > "${dir}/meta.env.new" \
+        && if [[ -n "$owner" ]]; then printf '%s\n' "$owner"; fi > "${dir}/owner.env.new") >>"$LOG_FILE" 2>&1 || return 1
+    mv -f "${dir}/data.tar.gz.new" "${dir}/data.tar.gz" \
+        && mv -f "${dir}/meta.env.new" "${dir}/meta.env" \
+        && mv -f "${dir}/owner.env.new" "${dir}/owner.env" || return 1
+    log_info "NetBird data of CT ${ctid} saved to ${dir}: ${files[*]} ($(du -h "${dir}/data.tar.gz" | cut -f1)); owner from the notes: $([[ -n "$owner" ]] && echo yes || echo no)"
+    NB_DATA_RESULT="saved:${dir}"
+}
+
+################################################################################
+# Function: backup_netbird_data
+# Description: Before the stopped CT ($1) is destroyed: mount its root file
+#              system and save its NetBird data (save_nb_data; REVIEW_NOTES
+#              F-56). Skipped with --no-data-backup (99) or
+#              MSL_NB_SKIP_DATA_BACKUP=1. On an error the CT is not
+#              destroyed: it is started again if it was running ($2) and the
+#              script stops.
+#
+# Main commands/functions used:
+#   - pct mount / pct unmount, save_nb_data
+################################################################################
+backup_netbird_data() {
+    local ctid="$1" was_running="$2" out root rc=0
+    if [[ "$DATA_BACKUP" != true ]]; then
+        log_info "NetBird data of CT ${ctid} not saved (--no-data-backup)"
+        return 0
+    fi
+    if [[ "${MSL_NB_SKIP_DATA_BACKUP:-}" == "1" ]]; then
+        log_warn "NetBird data of CT ${ctid} not saved (MSL_NB_SKIP_DATA_BACKUP=1)" -c
+        return 0
+    fi
+    if out="$(pct mount "$ctid" 2>&1)"; then
+        root="$(sed -nE "s/.*mounted CT [0-9]+ in '([^']+)'.*/\1/p" <<<"$out" | head -n 1)"
+        root="${root:-/var/lib/lxc/${ctid}/rootfs}"
+        save_nb_data "$ctid" "$root" || rc=$?
+        pct unmount "$ctid" >>"$LOG_FILE" 2>&1 || { log_warn "pct unmount ${ctid} failed"; rc=1; }
+    else
+        log_error "pct mount ${ctid} failed: ${out}"
+        rc=1
+    fi
+    if [[ "$rc" -ne 0 ]]; then
+        if [[ "$was_running" == true ]]; then
+            pct start "$ctid" >>"$LOG_FILE" 2>&1 || log_warn "pct start ${ctid} failed"
+        fi
+        msg_printf NB_DATA_BACKUP_FAILED "$ctid" "$LOG_FILE" >&2
+        die "Saving the NetBird data of CT ${ctid} failed; the CT was not removed"
+    fi
+    case "$NB_DATA_RESULT" in
+        saved:*) msg_printf NB_DATA_SAVED "${NB_DATA_RESULT#saved:}" ;;
+        incomplete)
+            msg_printf NB_DATA_NOT_SAVED_INCOMPLETE "$ctid"
+            log_info "NetBird data of CT ${ctid} not saved: its setup did not finish (a previous backup is kept)"
+            ;;
+        *) log_info "No NetBird data in CT ${ctid}" ;;
+    esac
+}
+
+################################################################################
 # Function: destroy_netbird_ct
-# Description: Stop and destroy a CT with its volumes (nothing if it is gone)
+# Description: Stop the CT, save its NetBird data (backup_netbird_data), then
+#              destroy it with its volumes (nothing if it is gone) and remove
+#              mslnb
 #
 # Main commands/functions used:
 #   - pct status / pct stop / pct destroy --purge
 ################################################################################
 destroy_netbird_ct() {
-    local ctid="$1"
+    local ctid="$1" was_running=false
     local -a macs
     # pct sees this node only: a CT on another node is not "gone" (F-37)
     vpn_server_require_local "$ctid" netbird
     if ! pct status "$ctid" >/dev/null 2>&1; then
         log_info "NetBird CT ${ctid} does not exist"
+        remove_mslnb
         return 0
     fi
     msg_printf NB_CT_PREV_FOUND "$ctid"
     # Read before the CT (and its configuration) is gone (F-40)
     mapfile -t macs < <(vpn_server_macs "$ctid" netbird)
     if pct status "$ctid" | grep -q running; then
+        was_running=true
         pct stop "$ctid" >>"$LOG_FILE" 2>&1 || die "Failed to stop CT ${ctid} (see ${LOG_FILE})"
     fi
+    backup_netbird_data "$ctid" "$was_running"
     # The output (e.g. the progress of an RBD image removal) goes to the log
     pct destroy "$ctid" --purge >>"$LOG_FILE" 2>&1 || die "Failed to destroy CT ${ctid} (see ${LOG_FILE})"
     log_info "Destroyed NetBird CT ${ctid}"
+    remove_mslnb
     # Stale ARP entries of the CT (e.g. its NetBird IP in VPN_POOL) would make
     # 00 refuse the same values on the next install (F-40)
     neigh_remove_by_macs "${macs[@]}"
@@ -393,7 +583,7 @@ pct create "$CTID" "$template" \
     --rootfs "${ct_storage}:${CT_DISK_GB}" \
     --net0 "name=eth0,bridge=vmbr0,ip=${PT_IG_IP}/${ML_CIDR#*/},gw=${ML_GW},ip6=auto,firewall=1" \
     --net1 "name=eth1,bridge=vpndmzvn,ip=${PT_EG_IP}/${VPNDMZ_CIDR#*/},firewall=1" \
-    --nameserver "$dns_servers" --onboot 1 \
+    --nameserver "$dns_servers" --onboot 1 --timezone host \
     --description "MSL Setup NetBird CT (VPN server). Created by 0211_createNetBirdCT.sh." \
     >>"$LOG_FILE" 2>&1 || die "pct create failed (see ${LOG_FILE})"
 vpn_record_write netbird "$CTID"

@@ -1,0 +1,9 @@
+[Unit]
+Description=MSL Setup: refresh the country data of the access guard (RIR delegation files)
+Wants=network-online.target
+After=network-online.target msl-netbird-guard.service
+
+[Service]
+Type=oneshot
+Nice=10
+ExecStart=/usr/local/sbin/msl-netbird-guard refresh

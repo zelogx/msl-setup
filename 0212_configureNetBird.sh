@@ -7,13 +7,14 @@
 #
 # Filename: 0212_configureNetBird.sh
 # Purpose: Configure the NetBird server in the NetBird CT made by 0211:
-#          DuckDNS (registration, timer) or the records of a custom domain
+#          the OS update of the CT (rebooted near the end), DuckDNS (registration, timer) or the records of a custom domain
 #          (at Cloudflare with auto: set and kept by a timer; DNS check), the
 #          certbot dry run, Docker, the NetBird server
 #          (getting-started.sh and the rewrites), its initialization through
 #          the API, the certificate (saved one, a new one from Let's Encrypt
 #          with DuckDNS or Cloudflare, or the one of the user), Nginx, the
-#          routing peer, the checks, the saved certificate on the host and the
+#          routing peer, the access guard (allowed countries, login ban), the
+#          reboot, the checks, the saved certificate on the host and the
 #          notes of the CT.
 #
 # Main functions/commands used:
@@ -27,17 +28,32 @@
 #   - push_saved_certificate / save_certificate: nb_cert_backup/<domain>/
 #     letsencrypt.tar.gz (NetBird plan Q-27; removed by 99)
 #   - check_dashboard_from_host / check_nginx_port: LAN and port forward checks
-#   - write_ct_notes: configuration, the owner and SSH credentials and the
-#     update procedures in the CT notes
+#     (the port forward before the access guard: the probe server may be
+#     outside the allowed countries)
+#   - host_timezone: the time zone of this host for the allowed country of the
+#     access guard (step guard in the CT; REVIEW_NOTES F-44, F-45)
+#   - write_ct_notes: the values of the CT and the owner and SSH credentials
+#     in the CT notes
+#   - install_mslnb: the maintenance command /usr/local/bin/mslnb and
+#     /var/lib/mslsetup/netbird.env
+#   - decide_restore / push_saved_data: the data saved by 0211 from the
+#     previous CT (nb_data_backup/<domain>/, REVIEW_NOTES F-56) is restored
+#     (step restore-data in place of api-init) when all the values it
+#     depends on are the same (nb_restore_values) and --no-restore is not
+#     given (MSL_NB_NO_RESTORE=1 from 02)
 #
 # Dependencies:
 #   - lib/common.sh, lib/messages_*.sh
 #   - The NetBird CT recorded by 0211 (.last_created_vmid, VPN_TYPE=netbird)
+#   - mslnb (installed in /usr/local/bin)
 #   - Environment (set by 02_vpnSetup.sh): MSL_NB_DOMAIN, MSL_NB_IPV4_INBOUND
 #     (yes|no), MSL_NB_OWNER_EMAIL, MSL_NB_CERT_MODE (duckdns|auto|manual) and
 #     by the mode MSL_DUCKDNS_TOKEN, MSL_CLOUDFLARE_TOKEN (auto: Let's Encrypt
 #     with Cloudflare DNS-01) or MSL_NB_CERT_FILE / MSL_NB_KEY_FILE (manual:
-#     checked by 02)
+#     checked by 02), MSL_NB_NO_RESTORE=1 (02 --no-restore),
+#     MSL_NB_COUNTRIES (the allowed countries: "JP,PH" or none; empty: the
+#     time zone of this host).
+#     MSL_NB_RESTORE_FORCE_FAIL=1 makes the restore fail (test; not documented)
 #
 # Usage:
 #   ./0212_configureNetBird.sh [en|jp]
@@ -51,6 +67,13 @@
 #     initialization is revoked in the CT. The setup key is removed after the
 #     registration; the password is moved to the CT notes (the only place,
 #     as the Pritunl VM notes).
+#   - The CT gets /etc/msl-netbird/build.env (the values of nb_restore_values)
+#     at the start and /etc/msl-netbird/setup.done at the end: 0211 saves the
+#     data of a CT only when its setup finished (a failed or interrupted run
+#     does not replace a good backup).
+#   - A failure after the restore started stops with the guidance of
+#     MSG_NB_RESTORE_FAILED (the saved data stays; ./02_vpnSetup.sh
+#     --no-restore creates a new server). Nothing is rebuilt automatically.
 #   - nb_cert_backup/ holds the Let's Encrypt files (private key included):
 #     root 0700 / 0600. Only a newly issued certificate is saved (not a
 #     manual one: the user keeps it).
@@ -86,12 +109,24 @@ readonly CT_FILES=(
     "${SCRIPT_DIR}/lib/netbird_ct/msl-cloudflare-dns.timer"
     "${SCRIPT_DIR}/lib/netbird_ct/nb_patch.py"
     "${SCRIPT_DIR}/lib/netbird_ct/nb_api_init.py"
+    "${SCRIPT_DIR}/lib/netbird_ct/nb_restore_secrets.py"
     "${SCRIPT_DIR}/lib/netbird_ct/nginx-netbird.conf.tmpl"
     "${SCRIPT_DIR}/lib/netbird_ct/nginx-netbird-common.conf"
     "${SCRIPT_DIR}/lib/netbird_ct/msl-netbird-check.sh"
+    "${SCRIPT_DIR}/lib/netbird_ct/msl-netbird-update.sh"
+    "${SCRIPT_DIR}/lib/netbird_ct/msl-netbird-check.service"
+    "${SCRIPT_DIR}/lib/netbird_ct/msl-netbird-check.timer"
     "${SCRIPT_DIR}/lib/netbird_ct/msl-certbot-renew.service"
     "${SCRIPT_DIR}/lib/netbird_ct/msl-certbot-renew.timer"
     "${SCRIPT_DIR}/lib/netbird_ct/msl-certbot-deploy-reload-nginx.sh"
+    "${SCRIPT_DIR}/lib/netbird_ct/msl-netbird-guard.py"
+    "${SCRIPT_DIR}/lib/netbird_ct/msl-netbird-guard.service"
+    "${SCRIPT_DIR}/lib/netbird_ct/msl-netbird-guard-update.service"
+    "${SCRIPT_DIR}/lib/netbird_ct/msl-netbird-guard-update.timer"
+    "${SCRIPT_DIR}/lib/netbird_ct/fail2ban-msl-netbird.jail"
+    "${SCRIPT_DIR}/lib/netbird_ct/fail2ban-msl-netbird-login.filter"
+    "${SCRIPT_DIR}/lib/netbird_ct/fail2ban-msl-netbird-guard.action"
+    "${SCRIPT_DIR}/lib/netbird_ct/fail2ban-msl-netbird.dropin"
     "${SCRIPT_DIR}/lib/msl_probe.py"
     "${SCRIPT_DIR}/.env"
 )
@@ -105,6 +140,11 @@ readonly PROBE_HOST="msl-setup-probe.zelogx.com"
 # also to a file opened by the shell (/run/msl-netbird/ gave an empty file)
 readonly CT_PROBE_SYN_FILE="/tmp/msl-probe-syn.txt"
 readonly CT_CERT_TAR="/root/msl-letsencrypt.tar.gz"
+readonly CT_BUILD_ENV=/etc/msl-netbird/build.env
+readonly CT_SETUP_DONE=/etc/msl-netbird/setup.done
+# Set by decide_restore: yes when the saved data is restored (REVIEW_NOTES F-56)
+NB_RESTORE=no
+NB_RESTORE_STARTED=false
 
 setup_logging "0212_configureNetBird"
 
@@ -167,6 +207,8 @@ run_ct_step() {
     log_info "CT step: ${step}"
     ct_exec "$CTID" env NB_DOMAIN="$NB_DOMAIN" NB_IPV4_INBOUND="$NB_IPV4_INBOUND" \
         NB_TCP_PORT="$NB_TCP_PORT" NB_OWNER_EMAIL="$NB_OWNER_EMAIL" NB_CERT_MODE="$NB_CERT_MODE" \
+        NB_GUARD_COUNTRIES="$NB_GUARD_COUNTRIES" NB_HOST_TZ="$NB_HOST_TZ" \
+        MSL_NB_RESTORE_FORCE_FAIL="${MSL_NB_RESTORE_FORCE_FAIL:-}" \
         bash "${CT_INSTALL_DIR}/ct_install.sh" "$step" 2>&1 \
         | stream_ct_output || rc=$?
     collect_ct_stderr "$rc"
@@ -420,12 +462,138 @@ elif gw not in srcs:
 }
 
 ################################################################################
+# Function: host_timezone
+# Description: The time zone of this host (e.g. Asia/Tokyo): the base of the
+#              allowed country of the access guard (REVIEW_NOTES F-45; the CT
+#              has the same time zone, F-47). Empty if unknown.
+################################################################################
+host_timezone() {
+    local tz
+    tz="$(timedatectl show -p Timezone --value 2>/dev/null || true)"
+    if [[ -z "$tz" ]]; then
+        tz="$(readlink /etc/localtime 2>/dev/null | sed -n 's|^.*/zoneinfo/||p')"
+    fi
+    printf '%s' "$tz"
+}
+
+################################################################################
+# Function: write_build_env
+# Description: The values the data of this server depends on (nb_restore_values
+#              of ./.env and the domain) to the CT as /etc/msl-netbird/
+#              build.env (no secret). 0211 saves them with the data and reads
+#              this file as the mark of a CT made by this version.
+################################################################################
+write_build_env() {
+    nb_restore_values .env "$NB_DOMAIN" | ct_exec "$CTID" bash -c "set -e; umask 077
+        mkdir -p /etc/msl-netbird; chmod 0700 /etc/msl-netbird; cat > '${CT_BUILD_ENV}'" \
+        || die "Failed to write ${CT_BUILD_ENV} in CT ${CTID}"
+    log_info "Wrote ${CT_BUILD_ENV} in CT ${CTID}"
+}
+
+################################################################################
+# Function: decide_restore
+# Description: Restore the data saved by 0211 (nb_data_backup/<domain>/) only
+#              when every value of its meta.env is the same as now
+#              (nb_restore_values; REVIEW_NOTES F-56) and --no-restore is not
+#              given. Sets NB_RESTORE (yes|no) and tells which way and why.
+#              The saved data is never removed here.
+################################################################################
+decide_restore() {
+    local dir="${MSL_NB_DATA_BACKUP_DIR}/${NB_DOMAIN}" diff
+    NB_RESTORE=no
+    if [[ ! -s "${dir}/data.tar.gz" || ! -s "${dir}/meta.env" ]]; then
+        log_info "No saved NetBird data for ${NB_DOMAIN}: new server"
+        return 0
+    fi
+    if [[ "${MSL_NB_NO_RESTORE:-}" == "1" ]]; then
+        msg_printf NB_RESTORE_SKIPPED_OPTION "$dir"
+        log_info "Saved NetBird data in ${dir} not restored (--no-restore)"
+        return 0
+    fi
+    # Keys whose value differs, or that are only on one side
+    diff="$(python3 -c 'import sys
+def read(p):
+    d = {}
+    for line in open(p):
+        k, sep, v = line.rstrip("\n").partition("=")
+        if sep:
+            d[k] = v
+    return d
+a, b = read(sys.argv[1]), read(sys.argv[2])
+print(" ".join(k for k in sorted(set(a) | set(b)) if a.get(k) != b.get(k)))' \
+        "${dir}/meta.env" <(nb_restore_values .env "$NB_DOMAIN"))" || die "Failed to compare ${dir}/meta.env"
+    if [[ -n "$diff" ]]; then
+        msg_printf NB_RESTORE_MISMATCH "$dir" "$diff"
+        log_info "Saved NetBird data in ${dir} not restored: different ${diff}"
+        return 0
+    fi
+    NB_RESTORE=yes
+    msg_printf NB_RESTORE_YES "$dir"
+    log_info "Saved NetBird data in ${dir} will be restored"
+}
+
+################################################################################
+# Function: push_saved_data
+# Description: Give the saved data (data.tar.gz, secrets: 0600) to the CT for
+#              the step restore-data
+################################################################################
+push_saved_data() {
+    local tarball="${MSL_NB_DATA_BACKUP_DIR}/${NB_DOMAIN}/data.tar.gz"
+    pct push "$CTID" "$tarball" "${CT_INSTALL_DIR}/nb-data.tar.gz" --perms 0600 \
+        || die "Failed to copy ${tarball} to CT ${CTID}"
+    log_info "Saved NetBird data pushed to CT ${CTID}: ${tarball}"
+}
+
+################################################################################
+# Function: on_exit_restore
+# Description: EXIT trap: a failure after the restore started (REVIEW_NOTES
+#              F-56) gets the guidance: the saved data stays, and
+#              ./02_vpnSetup.sh --no-restore creates a new server instead.
+#              Nothing is rebuilt automatically.
+################################################################################
+on_exit_restore() {
+    local rc=$?
+    if [[ "$rc" -ne 0 && "$NB_RESTORE_STARTED" == true ]]; then
+        echo "" >&2
+        msg_printf NB_RESTORE_FAILED "${MSL_NB_DATA_BACKUP_DIR}/${NB_DOMAIN}" >&2
+        log_error "Restoring the saved NetBird data failed; the saved data is kept"
+    fi
+    return "$rc"
+}
+
+################################################################################
+# Function: install_mslnb
+# Description: The maintenance command of the NetBird server on this host
+#              (REVIEW_NOTES F-51 / F-55, hardening plan "mslnb"):
+#              /usr/local/bin/mslnb and what it reads about the CT
+#              (/var/lib/mslsetup/netbird.env, no secret). 0211 removes both
+#              with the CT.
+################################################################################
+install_mslnb() {
+    install -m 0755 "${SCRIPT_DIR}/mslnb" "$MSL_NB_CMD"
+    install -d -m 0755 "$(dirname "$MSL_NB_HOST_ENV")"
+    printf '# Written by 0212_configureNetBird.sh; read by mslnb. Removed with the CT by 0211.
+CTID=%s
+INSTALL_DIR=%s
+NB_DOMAIN=%s
+NB_TCP_PORT=%s
+NB_CERT_MODE=%s
+' \
+        "$CTID" "$SCRIPT_DIR" "$NB_DOMAIN" "$NB_TCP_PORT" "$NB_CERT_MODE" > "${MSL_NB_HOST_ENV}.new"
+    chmod 0644 "${MSL_NB_HOST_ENV}.new"
+    mv -f "${MSL_NB_HOST_ENV}.new" "$MSL_NB_HOST_ENV"
+    log_info "Installed ${MSL_NB_CMD} (${MSL_NB_HOST_ENV}: CT ${CTID})"
+}
+
+################################################################################
 # Function: write_ct_notes
 # Description: Write the configuration, the initial credentials and the
-#              operation guide to the CT notes (NetBird plan Q-16; as
-#              save_config_to_vm_notes of Pritunl; the operation guide is
-#              here, not in a separate document: user request 2026-12-04,
-#              REVIEW_NOTES F-34), then remove the password files in the CT.
+#              values of this CT to the CT notes (NetBird plan Q-16; as
+#              save_config_to_vm_notes of Pritunl), then remove the password
+#              files in the CT. The operation procedures are in the Operation
+#              guide on the website (chapter 5; docs/OPERATION_GUIDE*.md):
+#              the notes link to it (MSG_NB_GUIDE_URL; user decision
+#              2026-12-13, REVIEW_NOTES F-42).
 #              The text is lib/netbird_ct_notes_<lang>.md with @NAME@
 #              replaced (the parts that depend on the DNS / certificate mode
 #              are MSG_NB_NOTES_* of the messages). Proxmox limits the notes
@@ -438,12 +606,24 @@ elif gw not in srcs:
 #   - pct set --description, ct_exec (owner / SSH passwords)
 ################################################################################
 write_ct_notes() {
-    local password admin_password tenants="" i t notes dns_note cert_note conf_note v6="" end="" key chars ipv4_text
+    local password admin_password tenants="" i t notes dns_note cert_note v6="" end="" key chars ipv4_text
     local template="${SCRIPT_DIR}/lib/netbird_ct_notes_${MSL_LANG}.md"
+    local owner_email="$NB_OWNER_EMAIL" owner_note="$MSG_NB_NOTES_OWNER_CHANGE" owner_env
     local -A values
     [[ -f "$template" ]] || die "Notes template not found: ${template}"
-    password="$(ct_exec "$CTID" cat /etc/msl-netbird/owner.password)" \
-        || die "Owner password not found in CT ${CTID}"
+    if [[ "$NB_RESTORE" == yes ]]; then
+        # The owner is in the restored data: the credentials of the previous
+        # notes (saved by 0211) if any (REVIEW_NOTES F-56)
+        owner_env="${MSL_NB_DATA_BACKUP_DIR}/${NB_DOMAIN}/owner.env"
+        password="$(msl_env_file_value "$owner_env" OWNER_PASSWORD 2>/dev/null || true)"
+        owner_email="$(msl_env_file_value "$owner_env" OWNER_EMAIL 2>/dev/null || true)"
+        owner_email="${owner_email:-$NB_OWNER_EMAIL}"
+        password="${password:-$MSG_NB_NOTES_OWNER_PW_UNKNOWN}"
+        owner_note="$MSG_NB_NOTES_OWNER_RESTORED"
+    else
+        password="$(ct_exec "$CTID" cat /etc/msl-netbird/owner.password)" \
+            || die "Owner password not found in CT ${CTID}"
+    fi
     admin_password="$(ct_exec "$CTID" cat /etc/msl-netbird/admin.password)" \
         || die "SSH password not found in CT ${CTID}"
     for ((i = 1; i <= NUM_PJ; i++)); do
@@ -455,16 +635,13 @@ write_ct_notes() {
         duckdns)
             dns_note="$MSG_NB_NOTES_DNS_DUCKDNS"
             cert_note="$MSG_NB_NOTES_CERT_DUCKDNS"
-            conf_note="$MSG_NB_NOTES_CONF_DUCKDNS"
             ;;
         cloudflare)
             cert_note="$MSG_NB_NOTES_CERT_CLOUDFLARE"
-            conf_note="$MSG_NB_NOTES_CONF_CLOUDFLARE"
             ;;
         manual)
             end="$(ct_exec "$CTID" openssl x509 -in "/etc/msl-netbird/tls/${NB_DOMAIN}/fullchain.pem" -noout -enddate 2>/dev/null | cut -d= -f2)"
             cert_note="$MSG_NB_NOTES_CERT_MANUAL"
-            conf_note="$MSG_NB_NOTES_CONF_MANUAL"
             ;;
     esac
     if [[ "$NB_CERT_MODE" != "duckdns" ]]; then
@@ -491,7 +668,7 @@ write_ct_notes() {
     # The parts first (they hold @NAME@ of the values below)
     notes="${notes//@DNS_NOTE@/"$dns_note"}"
     notes="${notes//@CERT_NOTE@/"$cert_note"}"
-    notes="${notes//@CONF_NOTE@/"$conf_note"}"
+    notes="${notes//@OWNER_CHANGE_NOTE@/"$owner_note"}"
     values=(
         [DATE]="$(date '+%Y-%m-%d %H:%M')"
         [CTID]="$CTID"
@@ -507,9 +684,10 @@ write_ct_notes() {
         [NB_TCP_PORT]="$NB_TCP_PORT"
         [NB_UDP_PORT]="$NB_UDP_PORT"
         [IPV4_INBOUND]="$ipv4_text"
-        [OWNER_EMAIL]="$NB_OWNER_EMAIL"
+        [OWNER_EMAIL]="$owner_email"
         [V6]="${v6:-?}"
         [CERT_END]="${end:-?}"
+        [GUIDE_URL]="$MSG_NB_GUIDE_URL"
     )
     for key in "${!values[@]}"; do
         notes="${notes//@${key}@/"${values[$key]}"}"
@@ -566,6 +744,12 @@ else
 fi
 NB_IPV4_INBOUND="$MSL_NB_IPV4_INBOUND"
 NB_OWNER_EMAIL="$MSL_NB_OWNER_EMAIL"
+# Allowed countries of the access guard (REVIEW_NOTES F-45): MSL_NB_COUNTRIES,
+# else decided in the CT (the restored data, the time zone of this host, the
+# public address)
+NB_GUARD_COUNTRIES="$(nb_countries_normalize "${MSL_NB_COUNTRIES:-}")" \
+    || die "MSL_NB_COUNTRIES is not a list of two-letter country codes or none: ${MSL_NB_COUNTRIES:-}"
+NB_HOST_TZ="$(host_timezone)"
 NB_TCP_PORT="$(msl_env_file_value .env NB_TCP_PORT)"
 [[ "$NB_TCP_PORT" =~ ^[0-9]+$ ]] || die "NB_TCP_PORT in .env is not a port number: ${NB_TCP_PORT}"
 NB_UDP_PORT="$(msl_env_file_value .env NB_UDP_PORT)"
@@ -573,7 +757,7 @@ PT_IG_IP="$(msl_env_file_value .env PT_IG_IP)"
 ML_GW="$(msl_env_file_value .env ML_GW)"
 NUM_PJ="$(msl_env_file_value .env NUM_PJ)"
 [[ "$NB_DOMAIN" =~ ^[A-Za-z0-9.-]+$ ]] || die "Invalid domain: ${NB_DOMAIN}"
-log_info "CT ${CTID}, domain ${NB_DOMAIN}, certificate ${NB_CERT_MODE}, incoming IPv4 ${NB_IPV4_INBOUND}, TCP port ${NB_TCP_PORT}, owner ${NB_OWNER_EMAIL}"
+log_info "CT ${CTID}, domain ${NB_DOMAIN}, certificate ${NB_CERT_MODE}, incoming IPv4 ${NB_IPV4_INBOUND}, TCP port ${NB_TCP_PORT}, owner ${NB_OWNER_EMAIL}, countries ${NB_GUARD_COUNTRIES:-(decided in the CT)}, host time zone ${NB_HOST_TZ:-unknown}"
 
 for f in "${CT_FILES[@]}"; do
     [[ -f "$f" ]] || die "File not found: ${f}"
@@ -582,6 +766,9 @@ ct_exec "$CTID" bash -c "rm -rf '${CT_INSTALL_DIR}' && mkdir -p '${CT_INSTALL_DI
 for f in "${CT_FILES[@]}"; do
     pct push "$CTID" "$f" "${CT_INSTALL_DIR}/$(basename "$f")" --perms 0644
 done
+write_build_env
+decide_restore
+trap on_exit_restore EXIT
 
 # 1. Packages, 2. the token or the manual certificate
 echo "$MSG_NB_CFG_PREPARE"
@@ -638,9 +825,18 @@ echo "$MSG_NB_CFG_SERVER"
 run_ct_step netbird-server
 
 # 7. Initialization through the API. Keep this before Nginx (the next steps):
-#    /api/setup is open while the server runs with NB_SETUP_PAT_ENABLED
-echo "$MSG_NB_CFG_API"
-run_ct_step api-init
+#    /api/setup is open while the server runs with NB_SETUP_PAT_ENABLED.
+#    Restored data (REVIEW_NOTES F-56): already initialized (no /api/setup,
+#    no PAT): the saved databases and secrets instead
+if [[ "$NB_RESTORE" == yes ]]; then
+    echo "$MSG_NB_CFG_RESTORE"
+    NB_RESTORE_STARTED=true
+    push_saved_data
+    run_ct_step restore-data
+else
+    echo "$MSG_NB_CFG_API"
+    run_ct_step api-init
+fi
 
 # 8. Certificate: the saved one if still usable, else a new one (production);
 #    manual: the one of the user (pushed in 2.)
@@ -666,12 +862,30 @@ run_ct_step routing-peer
 echo "$MSG_NB_CFG_ADMIN_USER"
 run_ct_step admin-user
 
-# 11. Checks: masquerade for the MainLAN only; the port forward of TCP reaches Nginx
-echo "$MSG_NB_CFG_CHECKS"
-run_ct_step checks
+# 10''. The port forward of TCP reaches Nginx (the probe server). Before the
+#    access guard: a probe server outside the allowed countries is refused
 if [[ "$NB_IPV4_INBOUND" == "yes" ]]; then
+    echo "$MSG_NB_CFG_PORT_CHECK"
     check_nginx_port
 fi
+
+# 10'''. Access guard (REVIEW_NOTES F-44, F-45): the allowed countries and
+#    the login ban (nftables in the CT, fail2ban); loaded again at the reboot
+echo "$MSG_NB_CFG_GUARD"
+run_ct_step guard
+
+# 10''''. The apt cache, then a reboot (REVIEW_NOTES F-48): the OS updates of
+#    the prepare step take effect, and every service must come back by itself
+run_ct_step finish
+echo "$MSG_NB_CFG_REBOOT"
+log_info "Rebooting CT ${CTID}"
+pct reboot "$CTID" --timeout 120 >>"$LOG_FILE" 2>&1 || die "Failed to reboot CT ${CTID}"
+run_ct_step wait-ready
+
+# 11. Checks: masquerade for the MainLAN only, msl-netbird-check (with the
+#    access guard)
+echo "$MSG_NB_CFG_CHECKS"
+run_ct_step checks
 
 # 12. Save a new certificate on the host, 13. the notes of the CT
 if [[ "$CERT_SOURCE" == "issued" ]]; then
@@ -680,8 +894,16 @@ elif [[ "$CERT_SOURCE" == "restored" ]]; then
     msg_printf NB_CFG_CERT_REUSED "$NB_DOMAIN"
 fi
 write_ct_notes
+install_mslnb
+# The setup finished: 0211 saves the data of this CT from now on
+ct_exec "$CTID" touch "$CT_SETUP_DONE" || die "Failed to write ${CT_SETUP_DONE} in CT ${CTID}"
 
 ct_exec "$CTID" rm -rf "$CT_INSTALL_DIR" || log_warn "Failed to remove ${CT_INSTALL_DIR} in CT ${CTID}"
 msg_printf NB_CFG_DONE "$NB_DOMAIN"
+if [[ "$NB_RESTORE" == yes ]]; then
+    msg_printf NB_CFG_DONE_RESTORED "${MSL_NB_DATA_BACKUP_DIR}/${NB_DOMAIN}"
+elif [[ "${MSL_NB_NO_RESTORE:-}" == "1" && -s "${MSL_NB_DATA_BACKUP_DIR}/${NB_DOMAIN}/data.tar.gz" ]]; then
+    msg_printf NB_CFG_DONE_NO_RESTORE "${MSL_NB_DATA_BACKUP_DIR}/${NB_DOMAIN}"
+fi
 log_info "NetBird configuration completed"
 exit 0

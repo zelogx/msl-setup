@@ -18,8 +18,15 @@
 #   - check_listeners: the containers publish on 127.0.0.1 only, nothing on
 #     3478
 #   - check_nginx: nginx -t, the site file and the common snippet unchanged
-#     since 02 (sha256)
-#   - check_certs: the certificates of the domain and admin.<domain>
+#     since 02 (sha256), worker_shutdown_timeout set (REVIEW_NOTES F-52)
+#   - check_certs: the certificates of the domain and admin.<domain> (WARN
+#     20 days before the expiry)
+#   - check_timer_services: the last run of the certificate renewal and of
+#     the DNS update did not fail (from the journal, kept over a restart of
+#     the CT; REVIEW_NOTES F-51)
+#   - check_tls: TLS 1.3 only, the key exchange X25519MLKEM768 and (Let's
+#     Encrypt) the signature ECDSA P-384 on both names (REVIEW_NOTES F-54,
+#     F-57)
 #   - check_outside: requests from a non-admin source (127.0.0.2) are closed
 #     (444) except the open paths
 #   - check_outside_admin_host: the same on admin.<domain> (REVIEW_NOTES
@@ -30,19 +37,29 @@
 #   - check_admin: requests from an admin source (127.0.0.1)
 #   - check_router_source: no request from the router (ML_GW) in the access
 #     log (a router that rewrites the source of the port forwards)
+#   - check_guard: the access guard (msl-netbird-guard check): the table
+#     inet msl_guard on the NetBird ports, PT_IG_IP and 127.0.0.0/8 exempt,
+#     the allowed countries loaded, the age of the country data (WARN after
+#     45 days; refreshed monthly), the fail2ban jail; the stopped packets
+#     and the banned sources as INFO (REVIEW_NOTES F-44, F-45)
 #
 # Dependencies:
 #   - /etc/msl-netbird/check.env (NB_DOMAIN, NB_TCP_PORT, ML_GW, TLS_DIR,
 #     NGINX_SITE_SHA256, NGINX_COMMON_SHA256; written by ct_install.sh step
 #     nginx)
-#   - docker compose in /opt/netbird, nginx, curl, jq, ss, openssl
+#   - docker compose in /opt/netbird, nginx, curl, jq, ss, openssl,
+#     journalctl, python3
 #
 # Usage:
-#   sudo msl-netbird-check
+#   mslnb check (on the Proxmox host), or msl-netbird-check.timer once a day
+#   msl-netbird-check --last-run <unit>  (internal, for mslnb status: the
+#     last run of the service and its result, e.g.
+#     "2026-12-13 11:29:04 JST: success", or "no run recorded yet")
 #
 # Notes:
-#   - Standalone, English messages on stdout only. Runs once and exits (not a
-#     service). Exit 0: no NG (WARN allowed), 1: at least one NG.
+#   - Standalone, English messages on stdout only. Runs once and exits. Exit
+#     0: no NG (WARN allowed), 1: at least one NG. INFO lines are not counted. The daily run of the timer
+#     leaves the output in the journal (msl-netbird-check.service).
 #   - 127.0.0.2 is not an admin source: the geo block of Nginx allows
 #     127.0.0.1 only from 127.0.0.0/8.
 ################################################################################
@@ -53,7 +70,14 @@ readonly CHECK_ENV=/etc/msl-netbird/check.env
 readonly NB_DIR=/opt/netbird
 readonly NGINX_SITE=/etc/nginx/sites-available/netbird
 readonly NGINX_COMMON=/etc/nginx/snippets/msl-netbird-common.conf
-readonly CERT_WARN_DAYS=14
+readonly NGINX_MAIN_CONF=/etc/nginx/modules-enabled/90-msl-main.conf
+# The renewal starts 30 days before the expiry: 20 days left means it failed
+# for 10 days (REVIEW_NOTES F-51)
+readonly CERT_WARN_DAYS=20
+# Services of the timers whose failure is otherwise seen only in the journal
+readonly TIMER_SERVICES=(msl-certbot-renew msl-duckdns-update msl-cloudflare-dns msl-netbird-guard-update)
+# Access guard (REVIEW_NOTES F-44, F-45): its own checks
+readonly GUARD_BIN=/usr/local/sbin/msl-netbird-guard
 readonly ACCESS_LOG=/var/log/nginx/netbird.access.log
 readonly OUTSIDE_SRC=127.0.0.2
 readonly ADMIN_SRC=127.0.0.1
@@ -151,6 +175,95 @@ check_nginx() {
     else
         warn "${NGINX_COMMON} changed since 02 (the checks below show whether the restrictions still hold)"
     fi
+    if nginx -T 2>/dev/null | grep -qE '^[[:space:]]*worker_shutdown_timeout[[:space:]]'; then
+        ok "worker_shutdown_timeout is set (${NGINX_MAIN_CONF})"
+    else
+        warn "worker_shutdown_timeout is not set (${NGINX_MAIN_CONF} missing?): old workers may stay up to 1 day after a reload"
+    fi
+}
+
+################################################################################
+# Function: check_tls
+# Description: On both names (openssl s_client to 127.0.0.1): TLS 1.2 is
+#              refused, TLS 1.3 uses the group X25519MLKEM768 and, with the
+#              certificates of Let's Encrypt, the signature
+#              ecdsa_secp384r1_sha384 (a certificate of the user: its key type
+#              is the choice of the user, only shown)
+################################################################################
+check_tls() {
+    local name out group sig
+    for name in "$NB_DOMAIN" "admin.${NB_DOMAIN}"; do
+        if timeout 10 openssl s_client -connect "127.0.0.1:${NB_TCP_PORT}" -servername "$name" -tls1_2 -brief \
+                </dev/null >/dev/null 2>&1; then
+            ng "TLS of ${name}: TLS 1.2 is accepted (expected TLS 1.3 only)"
+        else
+            ok "TLS of ${name}: TLS 1.2 refused"
+        fi
+        out="$(timeout 10 openssl s_client -connect "127.0.0.1:${NB_TCP_PORT}" -servername "$name" -brief \
+            </dev/null 2>&1)"
+        group="$(sed -n 's/^Negotiated TLS1.3 group: //p' <<<"$out" | head -n 1)"
+        sig="$(sed -n 's/^Signature type: //p' <<<"$out" | head -n 1)"
+        if [[ "$group" == "X25519MLKEM768" ]]; then
+            ok "TLS of ${name}: TLS 1.3, group ${group}"
+        else
+            ng "TLS of ${name}: group '${group:-none}' (expected X25519MLKEM768)"
+        fi
+        if [[ "${TLS_DIR:-/etc/letsencrypt/live}" != "/etc/letsencrypt/live" ]]; then
+            ok "TLS of ${name}: signature ${sig:-unknown} (certificate of the user)"
+        elif [[ "$sig" == "ecdsa_secp384r1_sha384" ]]; then
+            ok "TLS of ${name}: signature ${sig}"
+        else
+            ng "TLS of ${name}: signature '${sig:-unknown}' (expected ecdsa_secp384r1_sha384)"
+        fi
+    done
+}
+
+################################################################################
+# Function: last_run
+# Description: The last start job of a service from the journal of systemd
+#              (persistent: kept over a restart of the CT, unlike
+#              systemctl show / is-failed). Prints "<epoch seconds> <result>"
+#              (JOB_RESULT: done, failed, ...) or nothing.
+################################################################################
+last_run() {
+    journalctl _PID=1 UNIT="$1" JOB_TYPE=start -n 20 -o json --no-pager 2>/dev/null | python3 -c '
+import json, sys
+last = None
+for line in sys.stdin:
+    try:
+        d = json.loads(line)
+    except ValueError:
+        continue
+    if d.get("JOB_RESULT") and d.get("__REALTIME_TIMESTAMP"):
+        last = d
+if last:
+    print(int(last["__REALTIME_TIMESTAMP"]) // 1000000, last["JOB_RESULT"])
+' 2>/dev/null || true
+}
+
+################################################################################
+# Function: last_run_text
+# Description: last_run as text: "<local time>: success|failed|<result>" or
+#              "no run recorded yet"
+################################################################################
+last_run_text() {
+    local when result
+    read -r when result <<<"$(last_run "$1")"
+    if [[ -z "${when:-}" ]]; then
+        echo "no run recorded yet"
+        return
+    fi
+    [[ "$result" == "done" ]] && result=success
+    echo "$(date -d "@${when}" '+%Y-%m-%d %H:%M:%S %Z'): ${result}"
+}
+
+################################################################################
+# Function: local_date
+# Description: A date of openssl (e.g. "Mar 13 00:25:21 2027 GMT") in the
+#              time zone of the CT ("2027-03-13 09:25 JST"), or as given
+################################################################################
+local_date() {
+    date -d "$1" '+%Y-%m-%d %H:%M %Z' 2>/dev/null || echo "$1"
 }
 
 ################################################################################
@@ -173,7 +286,7 @@ check_certs() {
             ng "certificate of ${name}: ${crt} not found"
             continue
         fi
-        end="$(openssl x509 -in "$crt" -noout -enddate 2>/dev/null | cut -d= -f2)"
+        end="$(local_date "$(openssl x509 -in "$crt" -noout -enddate 2>/dev/null | cut -d= -f2)")"
         if ! openssl x509 -in "$crt" -noout -checkhost "$name" >/dev/null 2>&1; then
             ng "certificate of ${name}: the name is not in its SAN"
         elif ! openssl x509 -in "$crt" -noout -checkend 0 >/dev/null 2>&1; then
@@ -183,6 +296,24 @@ check_certs() {
         else
             ok "certificate of ${name}: until ${end}"
         fi
+    done
+}
+
+################################################################################
+# Function: check_timer_services
+# Description: The services of the certificate renewal and of the DNS update
+#              (those installed for this mode): their last run in the journal
+#              did not fail (REVIEW_NOTES F-51)
+################################################################################
+check_timer_services() {
+    local unit text
+    for unit in "${TIMER_SERVICES[@]}"; do
+        systemctl cat "${unit}.service" >/dev/null 2>&1 || continue
+        text="$(last_run_text "${unit}.service")"
+        case "$text" in
+            *": success"|"no run recorded yet") ok "${unit}.service: last run: ${text}" ;;
+            *) warn "${unit}.service: last run: ${text} (journalctl -u ${unit}.service)" ;;
+        esac
     done
 }
 
@@ -330,6 +461,29 @@ check_admin() {
 }
 
 ################################################################################
+# Function: check_guard
+# Description: The lines of msl-netbird-guard check (OK, WARN, NG, INFO)
+#              counted as the checks here
+################################################################################
+check_guard() {
+    local line
+    if [[ ! -x "$GUARD_BIN" ]]; then
+        warn "access guard: ${GUARD_BIN} not installed (a CT of an earlier version: run ./02_vpnSetup.sh again)"
+        return
+    fi
+    while IFS= read -r line; do
+        case "$line" in
+            "OK   "*) ok "${line#OK   }" ;;
+            "WARN "*) warn "${line#WARN }" ;;
+            "NG   "*) ng "${line#NG   }" ;;
+            "INFO "*) echo "$line" ;;
+            "") ;;
+            *) ng "access guard: ${line}" ;;
+        esac
+    done < <("$GUARD_BIN" check 2>&1)
+}
+
+################################################################################
 # Function: check_router_source
 ################################################################################
 check_router_source() {
@@ -347,6 +501,11 @@ check_router_source() {
 }
 
 [[ "$(id -u)" -eq 0 ]] || { echo "Run as root (sudo msl-netbird-check)"; exit 1; }
+if [[ "${1:-}" == "--last-run" ]]; then
+    [[ -n "${2:-}" ]] || { echo "Usage: msl-netbird-check --last-run <unit>"; exit 2; }
+    last_run_text "$2"
+    exit 0
+fi
 [[ -r "$CHECK_ENV" ]] || { echo "${CHECK_ENV} not found"; exit 1; }
 # shellcheck source=/dev/null
 source "$CHECK_ENV"
@@ -359,10 +518,13 @@ check_client_secret
 check_listeners
 check_nginx
 check_certs
+check_timer_services
+check_tls
 check_outside
 check_outside_admin_host
 check_login_limit
 check_admin
 check_router_source
+check_guard
 echo "Result: ${NG} NG, ${WARN} WARN"
 [[ "$NG" -eq 0 ]]

@@ -1,0 +1,6 @@
+# Zelogx(TM) Multi-Project Secure Lab Setup - installed by 0212_configureNetBird.sh
+# as /etc/systemd/system/fail2ban.service.d/msl-netbird.conf: the ban sets
+# exist before fail2ban restores its bans
+[Unit]
+Wants=msl-netbird-guard.service
+After=msl-netbird-guard.service

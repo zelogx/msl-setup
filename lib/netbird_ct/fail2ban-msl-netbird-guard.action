@@ -1,0 +1,11 @@
+# Zelogx(TM) Multi-Project Secure Lab Setup - installed by 0212_configureNetBird.sh
+# as /etc/fail2ban/action.d/msl-netbird-guard.conf (REVIEW_NOTES F-44).
+# A ban goes into the ban sets of the nftables table inet msl_guard with a
+# timeout (the NetBird ports only: TCP reset, UDP drop). The table and its
+# sets are made by msl-netbird-guard.service.
+[Definition]
+actionstart =
+actionstop =
+actioncheck =
+actionban = /usr/local/sbin/msl-netbird-guard ban <ip> <bantime>
+actionunban = /usr/local/sbin/msl-netbird-guard unban <ip>

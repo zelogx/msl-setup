@@ -29,7 +29,8 @@
 #   guide (connect NetBird first), /invite is redirected to @NB_DOMAIN@, and
 #   gRPC, /relay and /oauth2/ are closed (444).
 # - The local password login of the embedded IdP is limited per source
-#   (limit_req, 429; REVIEW_NOTES F-36).
+#   (limit_req, 429; REVIEW_NOTES F-36), in two stages (F-44); its POSTs are
+#   also written to netbird.login.log for fail2ban (F-44).
 # - On a non-standard port, every Host header is $http_host ($host drops the
 #   port and the clients are redirected to 443 later).
 
@@ -55,12 +56,23 @@ geo $nb_admin_ok {
 # Local password login of the embedded IdP: limited per source (F-36). Only
 # the POST of the login is counted (an empty key is not counted): the login
 # page, the token endpoint (also polled by the SSO login of the clients) and
-# userinfo are not limited. 11 at once (1 + burst 10), then one per 10 s.
+# userinfo are not limited. Two stages (REVIEW_NOTES F-44): 11 at once (1 +
+# burst 10), then one per 10 s; and 21 at once (1 + burst 20), then one per
+# minute, for a slow guessing that keeps under the first stage. A request
+# refused by one stage is not counted by the other.
 map "$request_method:$uri" $nb_login_limit_key {
     default "";
     "POST:/oauth2/auth/local/login" $binary_remote_addr;
 }
 limit_req_zone $nb_login_limit_key zone=nb_login:1m rate=6r/m;
+limit_req_zone $nb_login_limit_key zone=nb_login_slow:1m rate=1r/m;
+
+# The same POSTs also go to /var/log/nginx/netbird.login.log, the only input
+# of fail2ban (jail msl-netbird-login: 401 and 429 counted; REVIEW_NOTES F-44)
+map $nb_login_limit_key $nb_login_log {
+    default 1;
+    "" 0;
+}
 
 # The APIs opened to the users: admin sources any method; others GET, HEAD or
 # OPTIONS (the CORS preflight: the dashboard on @NB_DOMAIN@ calls the API on
@@ -123,9 +135,13 @@ server {
     }
 
     # Embedded IdP: open (the users log in from anywhere); the password login
-    # is limited (see nb_login above)
+    # is limited (see nb_login above) and logged for fail2ban (an access_log
+    # here replaces the one of the server block, so both are given)
     location ~ ^/oauth2/ {
+        access_log /var/log/nginx/netbird.access.log;
+        access_log /var/log/nginx/netbird.login.log combined if=$nb_login_log;
         limit_req zone=nb_login burst=10 nodelay;
+        limit_req zone=nb_login_slow burst=20 nodelay;
         limit_req_status 429;
         proxy_pass http://netbird_server;
         proxy_set_header Host $http_host;

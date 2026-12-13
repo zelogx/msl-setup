@@ -87,6 +87,7 @@ cd msl-setup
 > - この公開プローブ API は日本国内のホスト上で運用しています。
 > - NetBird 版は、このほかに DuckDNS か Cloudflare（DNS レコード）と Let's Encrypt（証明書）を使います。
 > - `./02_vpnSetup.sh jp --destroy` で、本スクリプトが作成した VPN サーバーだけを削除できます（確認があります）。フェーズ 1 のネットワークは残ります。作り直すときは `./02_vpnSetup.sh` を実行してください。
+> - NetBird 版: `./02_vpnSetup.sh` の再実行（または `--destroy`）は、先に NetBird のデータ（利用者と端末）を `nb_data_backup/` に退避し、次の実行で設定が同じなら戻します。戻さずに新しく作る場合は `./02_vpnSetup.sh jp --no-restore` です。運用ガイドの 5 章を参照してください。
 
 
 ```bash
@@ -113,6 +114,14 @@ mslcm del-node <IPアドレス> # MSL Setupのクラスタ設定からノード�
 # DHCPが不要なテナントには何もインストールされません
 msldhcp                     # 対話形式でテナント(VNet)とVMIDを選択し、DHCP配布用CTを作成する
 msldhcp --vmid <VMID> --vnet <VNet名>  # 非対話で指定して実行する場合
+
+# （NetBird 版）NetBird サーバーの保守コマンド
+# 02_vpnSetup.sh が NetBird の CT を作ったノードに入ります
+# 運用ガイドの 5 章を参照してください
+mslnb status                # 状態（版、証明書、直近の日次の確認、アクセスガード、ディスク）を表示する
+mslnb update                # OS・NetBird のイメージ・certbot を更新する（スナップショットを取り、失敗したら戻す）
+mslnb country add PH        # ほかの国からの接続を許可する（02 はホストのタイムゾーンの国を許可する）
+mslnb unban <IP>            # ログインの失敗が続いて締め出された送信元を戻す
 
 ```
 

@@ -84,6 +84,7 @@ cd msl-setup
 > * The public probe API is operated on a host located in Japan.
 > * The NetBird edition also uses DuckDNS or Cloudflare (DNS records) and Let's Encrypt (certificates).
 > * `./02_vpnSetup.sh en --destroy` removes only the VPN server made by this script (after a confirmation). The network made by Phase 1 stays. Run `./02_vpnSetup.sh` to create it again.
+> * NetBird edition: re-running `./02_vpnSetup.sh` (or `--destroy`) saves the NetBird data (users and devices) to `nb_data_backup/` first, and the next run restores it when the settings are the same. `./02_vpnSetup.sh en --no-restore` creates a new server without it. See chapter 5 of the Operation guide.
 
 
 ```bash
@@ -116,6 +117,14 @@ mslcm del-node <IP address> # Remove a node from the MSL Setup cluster configura
 # Nothing is installed for tenants that do not need DHCP.
 msldhcp                     # Interactive mode: select a tenant (VNet) and VMID to create a DHCP CT.
 msldhcp --vmid <VMID> --vnet <VNetName>  # Run non-interactively with explicit arguments.
+
+# (NetBird edition) Maintenance of the NetBird server
+# Installed by 02_vpnSetup.sh on the node where it created the NetBird CT.
+# See chapter 5 of the Operation guide.
+mslnb status                # State: versions, certificates, the last daily check, the access guard, the disk
+mslnb update                # Update the OS, the NetBird images and certbot (snapshot; rolled back on failure)
+mslnb country add PH        # Allow connections from another country (the country of the host's time zone is allowed by 02)
+mslnb unban <IP>            # Lift the ban of a source that failed the login too often
 ```
 
 > [!NOTE]

@@ -45,6 +45,7 @@ MSG_UNINSTALL_STARTING="Starting uninstall process..."
 MSG_UNINSTALL_STEP1="Step 1: Deleting RBAC settings..."
 MSG_UNINSTALL_STEP2="Step 2: Destroying the VPN server (Pritunl VM / NetBird CT)..."
 MSG_UNINSTALL_CERT_BACKUP_REMOVED="Removed the saved NetBird certificate (nb_cert_backup/)."
+MSG_UNINSTALL_DATA_BACKUP_REMOVED="Removed the saved NetBird data (nb_data_backup/)."
 MSG_UNINSTALL_STEP3="Step 3: Restoring cluster configuration..."
 MSG_UNINSTALL_STEP4="Step 4: Restoring network configuration..."
 MSG_UNINSTALL_STEP5="Step 5: Removing network diagram (SVG and node notes)..."
@@ -434,12 +435,18 @@ MSG_NB_IPV4_INBOUND_INFO="Can your Internet connection receive incoming connecti
 MSG_NB_IPV4_INBOUND_PROMPT="Incoming IPv4 connections possible? [y/n]: "
 MSG_NB_EMAIL_PROMPT="E-mail address of the NetBird owner (administrator login): "
 MSG_NB_EMAIL_INVALID="Invalid e-mail address: %s"
+MSG_NB_COUNTRIES_INVALID="MSL_NB_COUNTRIES must be two-letter country codes separated by commas (e.g. JP,PH), or none: %s"
 MSG_NB_INPUT_NO_TTY="%s is required. Run in a terminal, or set %s."
 MSG_NB_PREV_PRITUNL_DESTROY="The previous VPN server is a Pritunl VM (VMID %s). Removing it first..."
 MSG_NB_PREV_NETBIRD_DESTROY="The previous VPN server is a NetBird CT (CTID %s). Removing it first..."
 MSG_NB_CT_TITLE="NetBird CT deployment"
 MSG_NB_CT_PREV_FOUND="Removing the previous NetBird CT (CTID %s)..."
 MSG_NB_CT_REMOVED="Previous NetBird CT removed."
+# Saved data of the NetBird server (REVIEW_NOTES F-56)
+MSG_NB_DATA_SAVED="The NetBird data (users and devices) was saved to %s.
+  Running ./02_vpnSetup.sh with the same settings restores it. ./99_uninstall.sh removes it."
+MSG_NB_DATA_NOT_SAVED_INCOMPLETE="The setup of CT %s did not finish: its data is not saved (a previous saved copy in nb_data_backup/ is kept)."
+MSG_NB_DATA_BACKUP_FAILED="ERROR: The NetBird data of CT %s could not be saved. The CT was not removed. See the log: %s"
 MSG_NB_CT_NONE="No NetBird CT to remove."
 MSG_NB_CT_RECORD_OTHER="The recorded VPN server (VMID %s) is a %s server, not a NetBird CT; not touching it."
 MSG_NB_STORAGE_LABEL_TEMPLATE="the CT template (vztmpl)"
@@ -481,7 +488,7 @@ the source address of the port forward, then run ./02_vpnSetup.sh again."
 
 # NetBird configuration (0212_configureNetBird.sh)
 MSG_NB_CFG_TITLE="NetBird configuration"
-MSG_NB_CFG_PREPARE="Preparing the CT (packages, the token or the certificate)..."
+MSG_NB_CFG_PREPARE="Preparing the CT (OS update and packages, a few minutes; the token or the certificate)..."
 MSG_NB_CFG_PUBLIC_IP="Public IPv4: %s (detected by %s)"
 MSG_NB_CFG_PUBLIC_IP_NOT_GLOBAL="The public IPv4 detected by %s (%s) is not a public address.
 Check the network of the CT, then run ./02_vpnSetup.sh again."
@@ -492,6 +499,13 @@ MSG_NB_CFG_STEP_FAILED="The step '%s' failed in the NetBird CT (CTID %s). See th
 MSG_NB_CFG_DOCKER="Installing Docker in the CT..."
 MSG_NB_CFG_SERVER="Setting up the NetBird server (getting-started.sh, pulls the images; a few minutes)..."
 MSG_NB_CFG_API="Initializing NetBird (owner, groups, networks, policies)..."
+MSG_NB_CFG_RESTORE="Restoring the saved NetBird data (users, devices, groups, networks, policies)..."
+MSG_NB_RESTORE_YES="Saved NetBird data found with the same settings: it is restored (%s)."
+MSG_NB_RESTORE_MISMATCH="Saved NetBird data in %s is not restored: these settings differ from it: %s
+  A new NetBird server is created (users and devices must be registered again). The saved data is kept."
+MSG_NB_RESTORE_SKIPPED_OPTION="With --no-restore, the saved NetBird data in %s is not restored; a new NetBird server is created. The saved data is kept."
+MSG_NB_RESTORE_FAILED="ERROR: Restoring the NetBird data failed. The previous data is kept in %s/.
+To create a new server without it instead (users and devices must be registered again), run: ./02_vpnSetup.sh --no-restore"
 MSG_NB_CFG_CERT="Setting up the certificate (a saved one if still valid, otherwise Let's Encrypt; about 1-2 minutes)..."
 MSG_NB_CFG_DNS_CHECK_CUSTOM="Checking the DNS records of %s and admin.%s at their name server..."
 MSG_NB_CFG_DNS_AAAA_WAIT="Set the AAAA records of %s and admin.%s to %s (DNS only) at your DNS provider now.
@@ -506,9 +520,16 @@ MSG_NB_CFG_DASHBOARD_FAILED="The dashboard %s does not answer from this host thr
 Check Nginx in the CT: pct enter <CTID>, then systemctl status nginx and nginx -t."
 MSG_NB_CFG_ROUTING_PEER="Registering the routing peer (the NetBird client in the CT)..."
 MSG_NB_CFG_ADMIN_USER="Setting up the SSH login of the CT (user msladmin)..."
+MSG_NB_CFG_PORT_CHECK="Checking the port forward of TCP from the Internet (probe server)..."
+MSG_NB_CFG_GUARD="Setting up the access guard: allowed countries, and a ban of sources that keep failing the login (downloads the country data of the RIRs, about 50 MB)..."
+MSG_NB_CFG_REBOOT="Restarting the CT (applies the OS update; NetBird must start by itself)..."
 MSG_NB_CFG_CHECKS="Checking the NetBird setup..."
-MSG_NB_CFG_NOTES="The configuration, the initial credentials (NetBird owner, SSH) and the update procedures are written to the notes of CT %s."
+# Operation guide on the website (source: docs/OPERATION_GUIDE.md); the NetBird edition is chapter 5
+MSG_NB_GUIDE_URL="https://www.zelogx.com/documents/operation-guide/"
+MSG_NB_CFG_NOTES="The configuration and the initial credentials (NetBird owner, SSH) are written to the notes of CT %s. The operation procedures are in the Operation guide (chapter 5): ${MSG_NB_GUIDE_URL}"
 MSG_NB_CFG_DONE="The NetBird server for %s is ready."
+MSG_NB_CFG_DONE_RESTORED="The NetBird data was restored from %s: the users and devices are as before."
+MSG_NB_CFG_DONE_NO_RESTORE="Note: the saved data in %s was not used. Running ./02_vpnSetup.sh again saves the data of this new server there (it replaces the saved data)."
 # Parts of the CT notes (lib/netbird_ct_notes_en.md); @NAME@ is replaced by 0212
 MSG_NB_NOTES_DNS_DUCKDNS='  - DuckDNS, updated by msl-duckdns-update.timer.'
 MSG_NB_NOTES_DNS_CUSTOM_A='  - Your DNS: A records of @NB_DOMAIN@ and admin.@NB_DOMAIN@ = the public IPv4, DNS only (no proxy).
@@ -520,21 +541,17 @@ MSG_NB_NOTES_DNS_MANUAL_AAAA='  - Your DNS: AAAA records of @NB_DOMAIN@ and admi
 MSG_NB_NOTES_DNS_ROUTER_V6='  - Router: allow inbound IPv6 to @V6@ on TCP @NB_TCP_PORT@ and UDP @NB_UDP_PORT@ (replace the rules of a previous CT).'
 MSG_NB_NOTES_IPV4_YES='available'
 MSG_NB_NOTES_IPV4_NO='not available (DS-Lite; inbound over IPv6)'
-MSG_NB_NOTES_CERT_DUCKDNS='- certbot (venv)
-  - `sudo /opt/msl-certbot/bin/pip install -U certbot certbot-dns-duckdns`
-  - Certificates for both hostnames are renewed automatically by msl-certbot-renew.timer.'
-MSG_NB_NOTES_CERT_CLOUDFLARE='- certbot (venv)
-  - `sudo /opt/msl-certbot/bin/pip install -U certbot certbot-dns-cloudflare`
-  - Certificates for both hostnames are renewed automatically by msl-certbot-renew.timer (Cloudflare DNS-01: keep the token valid).'
+MSG_NB_NOTES_OWNER_CHANGE='   - **Change the password after logging in.**'
+MSG_NB_NOTES_OWNER_RESTORED='   - The NetBird data was restored from the previous CT: this is the initial password of the previous CT. If it was changed, use the changed password.'
+MSG_NB_NOTES_OWNER_PW_UNKNOWN='(the password of the previous CT)'
+MSG_NB_NOTES_CERT_DUCKDNS='- Let'"'"'s Encrypt (DNS-01 with DuckDNS). Both hostnames are renewed automatically by msl-certbot-renew.timer.'
+MSG_NB_NOTES_CERT_CLOUDFLARE='- Let'"'"'s Encrypt (DNS-01 with Cloudflare; keep the token valid). Both hostnames are renewed automatically by msl-certbot-renew.timer.'
 MSG_NB_NOTES_CERT_MANUAL='- Certificate (manual)
   - **Expires: @CERT_END@.** Replace it before that.
   - On the Proxmox host (one certificate valid for @NB_DOMAIN@ and admin.@NB_DOMAIN@):
     - `pct push @CTID@ <fullchain> /etc/msl-netbird/tls/@NB_DOMAIN@/fullchain.pem --perms 0644`
     - `pct push @CTID@ <key> /etc/msl-netbird/tls/@NB_DOMAIN@/privkey.pem --perms 0600`
   - Then in the CT: `sudo nginx -t && sudo systemctl reload nginx && sudo msl-netbird-check`'
-MSG_NB_NOTES_CONF_DUCKDNS='DuckDNS token'
-MSG_NB_NOTES_CONF_CLOUDFLARE='Cloudflare token (used for certificate renewal)'
-MSG_NB_NOTES_CONF_MANUAL='the certificate in tls/'
 MSG_NB_NOTES_TOO_LONG="The notes of CT %s are %s characters; Proxmox accepts up to %s. The configuration is done, but the notes were not written: the initial passwords are kept in /etc/msl-netbird/*.password in the CT."
 MSG_NB_DONE="NetBird setup complete.
 
@@ -542,10 +559,12 @@ MSG_NB_DONE="NetBird setup complete.
     - From the Internet: connect the NetBird app with an account in MSL admins first, then open it
     - From the LAN: see the note below (other places get a guide page)
     - The first login shows \"Get started with NetBird\": choose \"Skip to Dashboard\" at the bottom
-  Owner, SSH login and updates: the notes of CT %s (Proxmox GUI: CT %s > Summary > Notes)
+  Owner and SSH login: the notes of CT %s (Proxmox GUI: CT %s > Summary > Notes)
+  Operation guide (users, updates, backup): ${MSG_NB_GUIDE_URL} (chapter 5)
+  Maintenance on this Proxmox host (as root): mslnb status (mslnb help)
   People: Users > Invite User in the dashboard (group MSL tenant-XX-users); the invitation link works from the Internet,
           and after the login the dashboard shows the user how to install and set up the NetBird app.
-  Devices of people: their own account. Setup keys only for a machine where no one can log in (e.g. a server). See the notes.
+  Devices of people: their own account. Setup keys only for a machine where no one can log in (e.g. a server). See the Operation guide.
   Do not add MSL admins to \"Disable DNS management\" in the DNS settings of the dashboard: the admins can no longer
   open the dashboard from the Internet (admin.<domain> resolves to the CT through the DNS of NetBird)."
 MSG_NB_DONE_LAN="Note: most home routers do not loop back to the public IPv4 (no hairpin NAT).
@@ -553,3 +572,13 @@ MSG_NB_DONE_LAN="Note: most home routers do not loop back to the public IPv4 (no
   - With a DNS server for the LAN: add %s and admin.%s -> %s
   - Without one: add the line \"%s %s admin.%s\" to the hosts file of the device"
 MSG_NB_DONE_MANUAL_CERT="Your certificate expires %s. Replace it before that: the procedure is in the notes of CT %s."
+# Allowed countries of the access guard (02 nb_print_guard; REVIEW_NOTES F-45)
+MSG_NB_GUARD_SRC_ENV="given by MSL_NB_COUNTRIES"
+MSG_NB_GUARD_SRC_RESTORED="kept from the restored data"
+MSG_NB_GUARD_SRC_TIMEZONE="from the time zone of this host, %s"
+MSG_NB_GUARD_SRC_ADDRESS="from the public address %s"
+MSG_NB_DONE_GUARD="Allowed countries: %s (%s). Connections to the NetBird port from other countries are refused.
+  To add a country: mslnb country add PH   (list: mslnb country list; no country restriction: mslnb country off)"
+MSG_NB_DONE_GUARD_OFF="Country restriction: off (%s). To turn it on: mslnb country add JP"
+MSG_NB_DONE_GUARD_UNDECIDED="WARNING: the country restriction is off: the country could not be decided from the time zone of this host or the public address.
+  To turn it on: mslnb country add JP   (two-letter country code)"
