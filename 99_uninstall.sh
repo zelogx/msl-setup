@@ -169,6 +169,8 @@ echo "$MSG_UNINSTALL_ITEM2"
 echo "$MSG_UNINSTALL_ITEM3"
 echo "$MSG_UNINSTALL_ITEM4"
 echo ""
+echo "$MSG_UNINSTALL_KEPT"
+echo ""
 
 # Confirmation prompt
 read -p "$MSG_UNINSTALL_CONFIRM " -r response

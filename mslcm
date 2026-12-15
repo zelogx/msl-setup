@@ -16,7 +16,7 @@
 #   - enable-vpn-ha: Placeholder entry point for v2.0-c workflow.
 #
 # Dependencies:
-#   - bash, pvesh, pvecm, jq, ip, ipcalc, ssh, scp, keepalived, arping
+#   - bash, pvesh, jq, ip, ipcalc, ssh, scp, keepalived, arping
 #
 # Usage:
 #   ./mslcm enable-cluster
@@ -107,15 +107,62 @@ require_cmd() {
 }
 
 ################################################################################
+# Function: get_cluster_status
+# Description: Print the cluster status as JSON. Fails (return 1) with a message
+#              when the API call fails.
+#
+# Main commands/functions used:
+#   - pvesh get /cluster/status: Query cluster status
+################################################################################
+get_cluster_status() {
+    if ! pvesh get /cluster/status --output-format json; then
+        log_error "Failed to get the cluster status (pvesh get /cluster/status)."
+        return 1
+    fi
+}
+
+################################################################################
+# Function: list_cluster_nodes
+# Description: Print "nodeid<TAB>ip<TAB>local(1/0)" per cluster node, sorted by
+#              nodeid. Only online nodes by default; pass 0 for offline ones.
+#              Uses the API, not "pvecm status": the columns of that output
+#              shift when the cluster has a Qdevice (REVIEW_NOTES F-59).
+#
+# Main commands/functions used:
+#   - pvesh get /cluster/status: Nodes with nodeid, ip, local and online
+#   - jq: Parse the JSON
+################################################################################
+list_cluster_nodes() {
+    local online="${1:-1}" json
+    json="$(get_cluster_status)" || return 1
+    jq -r --argjson online "$online" \
+        '[.[] | select(.type=="node" and .online==$online and .ip!=null)]
+         | sort_by(.nodeid) | .[] | [.nodeid, .ip, .local] | @tsv' <<< "$json"
+}
+
+################################################################################
+# Function: is_pve_cluster
+# Description: Return 0 when this node is in a Proxmox cluster (the status has a
+#              "cluster" entry only then). Exits when the status is not available.
+#
+# Main commands/functions used:
+#   - get_cluster_status/jq: Look for the "cluster" entry
+################################################################################
+is_pve_cluster() {
+    local json
+    json="$(get_cluster_status)" || exit 1
+    jq -e 'any(.[]; .type=="cluster")' <<< "$json" >/dev/null
+}
+
+################################################################################
 # Function: check_cluster_state
 # Description: Validate that the current host is in cluster state.
 #
 # Main commands/functions used:
-#   - pvecm status: Query cluster status
-#   - grep: Detect node lines beginning with 0x
+#   - is_pve_cluster: Query cluster status
 ################################################################################
 check_cluster_state() {
-    if ! pvecm status 2>&1| grep -q '^0x'; then
+    if ! is_pve_cluster; then
         log_info "Proxmox cluster has not been created on this node yet."
         log_info "'mslcm enable-cluster' can only be used after creating a cluster."
         log_info "After the cluster is created, run this command again on the initial node."
@@ -225,7 +272,7 @@ detect_main_interface() {
     local arr=()
     while IFS= read -r line; do
         arr+=("$line")
-        printf '  %d) %s\n' "$idx" "$line"
+        printf '  %d) %s\n' "$idx" "$line" >&2
         idx=$((idx + 1))
     done <<< "$matches"
 
@@ -248,7 +295,7 @@ detect_main_interface() {
 # Description: Determine add-node target IP by argument or interactive select.
 #
 # Main commands/functions used:
-#   - pvecm status: Enumerate cluster members
+#   - list_cluster_nodes: Enumerate online cluster members
 #   - awk: Extract node IPs and remove local entry
 ################################################################################
 choose_target_node() {
@@ -258,10 +305,13 @@ choose_target_node() {
         return 0
     fi
 
-    mapfile -t candidates < <(pvecm status | awk '/^0x/ && $0 !~ /\(local\)/ {print $3}')
+    local nodes
+    local -a candidates
+    nodes="$(list_cluster_nodes)" || exit 1
+    mapfile -t candidates < <(awk -F'\t' '$3 == "0" {print $2}' <<< "$nodes")
 
     if [[ "${#candidates[@]}" -eq 0 ]]; then
-        log_error "No non-local cluster member found in pvecm status output."
+        log_error "No other online cluster member found."
         exit 1
     fi
 
@@ -270,10 +320,11 @@ choose_target_node() {
         return 0
     fi
 
-    log_info "Select target node IP:"
+    # stdout is the return value; show the menu on stderr
+    log_info "Select target node IP:" >&2
     local i=1
     for ip in "${candidates[@]}"; do
-        printf '  %d) %s\n' "$i" "$ip"
+        printf '  %d) %s\n' "$i" "$ip" >&2
         i=$((i + 1))
     done
 
@@ -293,48 +344,73 @@ choose_target_node() {
 
 ################################################################################
 # Function: assert_target_is_cluster_member
-# Description: Ensure target IP exists in current cluster membership and is not local.
+# Description: Ensure target IP is an online cluster member and is not local.
+#              With "allow-recorded" (del-node), an IP recorded as BACKUP= in
+#              cluster.env is accepted too, unless that node is known to be
+#              offline: earlier versions recorded the corosync address, which
+#              differs from the API address when corosync has its own network.
 #
 # Main commands/functions used:
-#   - pvecm status: Read cluster member list
-#   - awk/grep: Validate target membership and local flag
+#   - list_cluster_nodes: Read online / offline cluster nodes
+#   - awk/grep: Match the target IP
 ################################################################################
 assert_target_is_cluster_member() {
     local target_ip="$1"
+    local mode="${2:-}"
+    local nodes offline is_local
 
-    if ! pvecm status | awk '/^0x/ {print $3}' | grep -Fxq "$target_ip"; then
-        log_error "Target node(${target_ip}) is not a current cluster member."
+    nodes="$(list_cluster_nodes)" || exit 1
+    is_local="$(awk -F'\t' -v ip="$target_ip" '$2 == ip {print $3; exit}' <<< "$nodes")"
+
+    case "$is_local" in
+        0)
+            return 0
+            ;;
+        1)
+            log_error "Target IP is the local node. Specify a non-local cluster member."
+            exit 1
+            ;;
+    esac
+
+    offline="$(list_cluster_nodes 0)" || exit 1
+    if [[ -n "$(awk -F'\t' -v ip="$target_ip" '$2 == ip {print $2; exit}' <<< "$offline")" ]]; then
+        log_error "Target node(${target_ip}) is offline. Start the node, then run this command again."
+        exit 1
+    fi
+
+    if [[ "$mode" == "allow-recorded" && -f "$CLUSTER_ENV" ]] \
+            && grep -Fxq "BACKUP=${target_ip}" "$CLUSTER_ENV"; then
+        log_warn "${target_ip} is not the address of a current cluster member, but it is recorded in ${CLUSTER_ENV}; continuing."
+        return 0
+    fi
+
+    log_error "Target node(${target_ip}) is not a current cluster member."
+    if [[ "$mode" != "allow-recorded" ]]; then
         log_error "Join the node to cluster first (pvecm add), then run add-node."
-        exit 1
     fi
-
-    if pvecm status | awk '/^0x/ && /\(local\)/ {print $3}' | grep -Fxq "$target_ip"; then
-        log_error "Target IP is the local node. Specify a non-local cluster member."
-        exit 1
-    fi
+    exit 1
 }
 
 ################################################################################
 # Function: calc_priority_from_nodeid
-# Description: Calculate keepalived priority from target nodeid in pvecm status.
+# Description: Calculate keepalived priority from the nodeid of the target.
 #
 # Main commands/functions used:
-#   - pvecm status: Read member nodeid and IP mapping
-#   - awk: Extract hex nodeid for target IP
+#   - list_cluster_nodes: Read member nodeid and IP mapping
 #   - bash arithmetic: Compute priority formula
 ################################################################################
 calc_priority_from_nodeid() {
     local target_ip="$1"
-    local nodeid_hex nodeid_dec priority
+    local nodes nodeid priority
 
-    nodeid_hex="$(pvecm status | awk -v ip="$target_ip" '/^0x/ && $3==ip {print $1; exit}')"
-    if [[ -z "$nodeid_hex" ]]; then
-        log_error "Failed to resolve nodeid from pvecm status for target IP: $target_ip"
+    nodes="$(list_cluster_nodes)" || exit 1
+    nodeid="$(awk -F'\t' -v ip="$target_ip" '$2 == ip {print $1; exit}' <<< "$nodes")"
+    if [[ ! "$nodeid" =~ ^[1-9][0-9]*$ ]]; then
+        log_error "Failed to resolve nodeid for target IP: $target_ip"
         exit 1
     fi
 
-    nodeid_dec=$((16#${nodeid_hex#0x}))
-    priority=$((100 - (nodeid_dec - 1) * 20))
+    priority=$((100 - (nodeid - 1) * 20))
 
     if (( priority < 1 )); then
         log_warn "Calculated priority ${priority} is below 1; clamping to 1"
@@ -1303,14 +1379,13 @@ update_zone_peers() {
 ################################################################################
 cmd_enable_cluster() {
     require_root
-    require_cmd pvecm
     require_cmd pvesh
     require_cmd jq
     require_cmd ip
     require_cmd ipcalc
     require_cmd ping
 
-    if ! pvecm status 2>&1 | grep -q '^0x'; then
+    if ! is_pve_cluster; then
         log_info "Proxmox cluster has not been created on this node yet."
         log_info "Skipping 'mslcm enable-cluster' and exiting successfully."
         log_info "After the cluster is created, run this command again on the initial node."
@@ -1384,7 +1459,6 @@ cmd_enable_cluster() {
 ################################################################################
 cmd_add_node() {
     require_root
-    require_cmd pvecm
     require_cmd pvesh
     require_cmd jq
     require_cmd ssh
@@ -1473,7 +1547,6 @@ cmd_add_node() {
 ################################################################################
 cmd_del_node() {
     require_root
-    require_cmd pvecm
     require_cmd pvesh
     require_cmd jq
     require_cmd ssh
@@ -1483,7 +1556,7 @@ cmd_del_node() {
 
     local target_ip
     target_ip="$(choose_target_node "${1:-}")"
-    assert_target_is_cluster_member "$target_ip"
+    assert_target_is_cluster_member "$target_ip" allow-recorded
 
     # Reverse order of add-node: peer update rollback first.
     remove_zone_peers "$target_ip"
@@ -1530,7 +1603,6 @@ cmd_del_node() {
 ################################################################################
 cmd_disable_cluster() {
     require_root
-    require_cmd pvecm
     require_cmd pvesh
     require_cmd jq
 

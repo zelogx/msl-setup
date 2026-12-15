@@ -9,14 +9,14 @@
 # Purpose: Cluster bootstrap wrapper for mslcm (enable-cluster + add-node loop)
 #
 # Main functions/commands used:
-#   - pvecm status: Detect cluster membership and enumerate nodes
+#   - pvesh get /cluster/status: Detect cluster membership and enumerate nodes
 #   - mslcm enable-cluster: Enable HA cluster backend on initial node
 #   - mslcm add-node: Register additional cluster members
 #   - install_gw_hook_local: Install user hook template (msl-gw-hook.local.sh)
 #
 # Dependencies:
 #   - bash 4.0+
-#   - pvecm
+#   - pvesh, jq
 #   - ./mslcm
 #
 # Usage:
@@ -44,8 +44,6 @@ MSLCM_INSTALL_PATH="/usr/local/bin/mslcm"
 GW_HOOK_LOCAL_PATH="${STATE_DIR}/msl-gw-hook.local.sh"
 GW_HOOK_EXAMPLE_PATH="${STATE_DIR}/msl-gw-hook.local.sh.example"
 GW_HOOK_TEMPLATE_PATH="${SCRIPT_DIR}/lib/msl-gw-hook.local.sh.example"
-
-NOT_CLUSTER_MSG="Error: Corosync config '/etc/pve/corosync.conf' does not exist - is this node part of a cluster?"
 
 ################################################################################
 # Function: log_info
@@ -106,16 +104,16 @@ msg() {
     case "${MSL_LANG}:${key}" in
         jp:UNKNOWN_ARG) printf '%s' '不明な引数: %s' ;;
         en:UNKNOWN_ARG) printf '%s' 'Unknown argument: %s' ;;
-        jp:PVECM_NOT_FOUND) printf '%s' 'pvecm コマンドが見つかりません' ;;
-        en:PVECM_NOT_FOUND) printf '%s' 'pvecm command not found' ;;
+        jp:CMD_NOT_FOUND) printf '%s' 'コマンドが見つかりません: %s（先に 00_configNetwork.sh を実行してください）' ;;
+        en:CMD_NOT_FOUND) printf '%s' 'Command not found: %s (run 00_configNetwork.sh first)' ;;
         jp:MSLCM_NOT_FOUND) printf '%s' 'mslcm が見つかりません: %s' ;;
         en:MSLCM_NOT_FOUND) printf '%s' 'mslcm not found: %s' ;;
         jp:NOT_CLUSTER_EXIT) printf '%s' 'このノードはクラスタに参加していません。' ;;
         en:NOT_CLUSTER_EXIT) printf '%s' 'This node is not part of a cluster.' ;;
         jp:CLUSTER_NOT_ENABLED_SKIP) printf '%s' 'MSL Setup のクラスタ構成は有効化されていないため、del-node / disable-cluster をスキップします。' ;;
         en:CLUSTER_NOT_ENABLED_SKIP) printf '%s' 'MSL Setup cluster mode is not enabled. Skipping del-node / disable-cluster.' ;;
-        jp:PVECM_STATUS_FAILED) printf '%s' 'pvecm status の実行に失敗しました' ;;
-        en:PVECM_STATUS_FAILED) printf '%s' 'pvecm status failed' ;;
+        jp:CLUSTER_STATUS_FAILED) printf '%s' 'クラスタの状態を取得できませんでした (pvesh get /cluster/status)' ;;
+        en:CLUSTER_STATUS_FAILED) printf '%s' 'Failed to get the cluster status (pvesh get /cluster/status)' ;;
         jp:RESTORE_MODE_DETECTED) printf '%s' 'restore モードです。%s から BACKUP エントリを読み込みます...' ;;
         en:RESTORE_MODE_DETECTED) printf '%s' 'Restore mode detected. Reading BACKUP entries from %s...' ;;
         jp:RESTORE_SKIPPED_SHARED_ENV_MISSING) printf '%s' 'restore をスキップします: 共有 .env が見つかりません (%s)' ;;
@@ -170,8 +168,8 @@ msg() {
         en:CLUSTER_NOT_READY_SKIP) printf '%s' 'No cluster members detected. Skipping cluster setup and exiting successfully.' ;;
         jp:CLUSTER_DETECTED_ENABLE) printf '%s' 'Proxmoxはクラスタ状態です。クラスタ設定に移行: ./mslcm enable-cluster' ;;
         en:CLUSTER_DETECTED_ENABLE) printf '%s' 'Cluster detected. Moving to cluster setup: ./mslcm enable-cluster' ;;
-        jp:NO_ADDNODE_TARGETS) printf '%s' 'add-node 対象がありません (0x00000002 以降)。' ;;
-        en:NO_ADDNODE_TARGETS) printf '%s' 'No add-node targets found (0x00000002 or later).' ;;
+        jp:NO_ADDNODE_TARGETS) printf '%s' 'add-node 対象がありません (オンラインの、ノード ID 2 以降)。' ;;
+        en:NO_ADDNODE_TARGETS) printf '%s' 'No add-node targets found (online, node ID 2 or later).' ;;
         jp:SETUP_COMPLETED) printf '%s' 'クラスタセットアップが完了しました' ;;
         en:SETUP_COMPLETED) printf '%s' 'Cluster setup completed successfully' ;;
         *) printf '%s' "$key" ;;
@@ -218,10 +216,13 @@ parse_args() {
 #   - test: Validate file presence
 ################################################################################
 require_prerequisites() {
-    if ! command -v pvecm >/dev/null 2>&1; then
-        log_error "$(msg PVECM_NOT_FOUND)"
-        exit 1
-    fi
+    local cmd
+    for cmd in pvesh jq; do
+        if ! command -v "$cmd" >/dev/null 2>&1; then
+            log_error "$(printf "$(msg CMD_NOT_FOUND)" "$cmd")"
+            exit 1
+        fi
+    done
 
     if [[ ! -f "${MSLCM_PATH}" ]]; then
         log_error "$(printf "$(msg MSLCM_NOT_FOUND)" "${MSLCM_PATH}")"
@@ -231,31 +232,35 @@ require_prerequisites() {
 
 ################################################################################
 # Function: get_cluster_status
-# Description: Run pvecm status and return output through stdout.
-#              If host is not part of a cluster, prints a notice to stderr and
-#              returns 0 with empty stdout (callers treat it as "no members").
+# Description: Print the cluster status as JSON. Fails (return 1) with a message
+#              when the API call fails.
 #
 # Main commands/functions used:
-#   - pvecm status: Cluster membership inspection
-#   - grep: Detect non-cluster specific error text
+#   - pvesh get /cluster/status: Cluster membership inspection
 ################################################################################
 get_cluster_status() {
-    local status_output
-
-    if ! status_output="$(pvecm status 2>&1)"; then
-        if printf '%s\n' "$status_output" | grep -Fq "$NOT_CLUSTER_MSG"; then
-            # Called via command substitution: print nothing on stdout so callers
-            # see "no member lines", and keep the notice visible on stderr.
-            log_info "$(msg NOT_CLUSTER_EXIT)" >&2
-            return 0
-        fi
-
-        log_error "$(msg PVECM_STATUS_FAILED)"
-        printf '%s\n' "$status_output" >&2
+    if ! pvesh get /cluster/status --output-format json; then
+        log_error "$(msg CLUSTER_STATUS_FAILED)"
         return 1
     fi
+}
 
-    printf '%s\n' "$status_output"
+################################################################################
+# Function: list_cluster_nodes
+# Description: Print "nodeid<TAB>ip<TAB>local(1/0)" per online cluster node,
+#              sorted by nodeid.
+#              Uses the API, not "pvecm status": the columns of that output
+#              shift when the cluster has a Qdevice (REVIEW_NOTES F-59).
+#
+# Main commands/functions used:
+#   - pvesh get /cluster/status: Nodes with nodeid, ip, local and online
+#   - jq: Parse the JSON
+################################################################################
+list_cluster_nodes() {
+    local json
+    json="$(get_cluster_status)" || return 1
+    jq -r '[.[] | select(.type=="node" and .online==1 and .ip!=null)]
+         | sort_by(.nodeid) | .[] | [.nodeid, .ip, .local] | @tsv' <<< "$json"
 }
 
 ################################################################################
@@ -396,17 +401,16 @@ cleanup_restore_artifacts() {
 
 ################################################################################
 # Function: collect_add_node_targets
-# Description: Collect target IPs from pvecm membership lines where nodeid is
-#              0x00000002 or later, excluding local entry.
+# Description: Print the IPs of the online nodes whose nodeid is 2 or later,
+#              excluding the local node.
 #
 # Main commands/functions used:
-#   - awk: Parse membership lines from pvecm status output
+#   - list_cluster_nodes: Nodes as "nodeid<TAB>ip<TAB>local"
 ################################################################################
 collect_add_node_targets() {
-    local status_output="$1"
-
-    printf '%s\n' "$status_output" \
-        | awk '/^0x/ && $1 != "0x00000001" && $0 !~ /\(local\)/ {print $3}'
+    local nodes
+    nodes="$(list_cluster_nodes)" || return 1
+    awk -F'\t' '$1 != "1" && $3 == "0" {print $2}' <<< "$nodes"
 }
 
 ################################################################################
@@ -478,7 +482,7 @@ run_restore_flow() {
 ################################################################################
 # Function: main
 # Description: Orchestrate cluster setup: detect cluster, enable-cluster,
-#              then add-node for 0x00000002 and later members.
+#              then add-node for the members with nodeid 2 and later.
 #
 # Main commands/functions used:
 #   - get_cluster_status: Retrieve and validate cluster status
@@ -487,6 +491,8 @@ run_restore_flow() {
 ################################################################################
 main() {
     local status_output
+    local is_cluster=false
+    local targets
     local target_ips
     local ip
 
@@ -501,14 +507,20 @@ main() {
 
     log_info "$(msg DETECTING_CLUSTER)"
     status_output="$(get_cluster_status)"
+    # The status has a "cluster" entry only when the node is in a cluster
+    if jq -e 'any(.[]; .type=="cluster")' <<< "$status_output" >/dev/null; then
+        is_cluster=true
+    else
+        log_info "$(msg NOT_CLUSTER_EXIT)"
+    fi
 
     if [[ "$RESTORE_MODE" == "true" ]]; then
         run_restore_flow
         exit 0
     fi
 
-    # When no member lines exist yet, skip cluster setup as a successful no-op.
-    if ! printf '%s\n' "$status_output" | grep -q '^0x'; then
+    # Not in a cluster: skip cluster setup as a successful no-op.
+    if [[ "$is_cluster" != "true" ]]; then
         log_info "$(msg CLUSTER_NOT_READY_SKIP)"
         exit 0
     fi
@@ -516,14 +528,14 @@ main() {
     log_info "$(msg CLUSTER_DETECTED_ENABLE)"
     run_mslcm enable-cluster
 
-    status_output="$(get_cluster_status)"
-    mapfile -t target_ips < <(collect_add_node_targets "$status_output")
+    targets="$(collect_add_node_targets)"
 
-    if [[ "${#target_ips[@]}" -eq 0 ]]; then
+    if [[ -z "$targets" ]]; then
         log_info "$(msg NO_ADDNODE_TARGETS)"
         exit 0
     fi
 
+    mapfile -t target_ips <<< "$targets"
     for ip in "${target_ips[@]}"; do
         log_info "$(msg LINE_SEP)"
         log_info "$(printf "$(msg RUNNING_CMD)" "./mslcm add-node ${ip}")"
