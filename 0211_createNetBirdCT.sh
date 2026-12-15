@@ -316,28 +316,43 @@ destroy_netbird_ct() {
 ################################################################################
 # Function: select_ct_storage
 # Description: Print the storage for a content type (vztmpl / rootdir): the
-#              environment variable if set, the only one, or the user's choice
+#              environment variable if set, the only one, or the user's choice.
+#              Only storages that this node can use are accepted: the CT is
+#              created here, and /storage (the cluster-wide configuration)
+#              also lists those restricted to other nodes or disabled.
 #
 # Main commands/functions used:
-#   - pvesh get /storage: Enabled storages and their content
+#   - pvesh get /nodes/<node>/storage: Storages enabled and active on this node
 ################################################################################
 select_ct_storage() {
     local content="$1" env_name="$2" label="$3"
     local -a choices
-    local sel i
+    local node storage_json local_content sel i
+    node="$(hostname -s)"
+    storage_json="$(pvesh get "/nodes/${node}/storage" --content "$content" --enabled 1 \
+        --output-format json 2>/dev/null)" || die "Failed to get the storage list of node ${node}"
+    mapfile -t choices < <(jq -r '.[] | select(.active == 1) | .storage' <<<"$storage_json" | sort)
     if [[ -n "${!env_name:-}" ]]; then
+        if ! printf '%s\n' "${choices[@]}" | grep -qxF -- "${!env_name}"; then
+            msg_printf NB_STORAGE_ENV_UNUSABLE "${!env_name}" "$env_name" "$node" "$content" >&2
+            die "Storage ${!env_name} (${env_name}) cannot be used for ${content} on node ${node}"
+        fi
         log_info "Storage for ${content} from ${env_name}: ${!env_name}"
         printf '%s\n' "${!env_name}"
         return 0
     fi
-    mapfile -t choices < <(pvesh get /storage --output-format json 2>/dev/null \
-        | jq -r --arg c "$content" '.[] | select((.enabled == 1) or (.enabled == null))
-            | select((.content // "") | split(",") | index($c)) | .storage' | sort)
     if (( ${#choices[@]} == 0 )); then
-        msg_printf NB_STORAGE_NONE "$content" >&2
-        die "No storage with ${content} content"
+        msg_printf NB_STORAGE_NONE "$node" "$content" >&2
+        if [[ "$content" == "vztmpl" ]]; then
+            # Only show how to allow it: the storage configuration is the user's
+            local_content="$(pvesh get /storage/local --output-format json 2>/dev/null \
+                | jq -r '.content // ""')" || local_content=""
+            [[ -z "$local_content" || "$local_content" == *vztmpl* ]] || msg_printf NB_STORAGE_VZTMPL_HINT "$local_content" >&2
+        fi
+        die "No usable storage with ${content} content on node ${node}"
     fi
     if (( ${#choices[@]} == 1 )); then
+        msg_printf NB_STORAGE_AUTO "$label" "${choices[0]}" >&2
         log_info "Auto-selected storage for ${content}: ${choices[0]}"
         printf '%s\n' "${choices[0]}"
         return 0

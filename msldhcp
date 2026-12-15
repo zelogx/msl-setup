@@ -177,33 +177,44 @@ prompt_available_vmid() {
     done
 }
 
+# Print the storages that this node can use for a content type, one per line.
+# The CT is created on this node; /storage is the cluster-wide configuration and
+# also lists storages restricted to other nodes or disabled.
+list_node_storages() {
+    local content_type="$1"
+    local storage_json
+
+    storage_json=$(pvesh get "/nodes/$(hostname -s)/storage" --content "$content_type" --enabled 1 --output-format json 2>/dev/null) || return 1
+    printf '%s\n' "$storage_json" | jq -r '.[] | select(.active == 1) | .storage' | sort
+}
+
 storage_supports_content() {
     local storage_name="$1"
     local content_type="$2"
-    local storage_json content
+    local storages
 
-    storage_json=$(pvesh get /storage --output-format json 2>/dev/null) || return 1
-    content=$(printf '%s\n' "$storage_json" | jq -r --arg s "$storage_name" '.[] | select(.storage == $s) | (.content // "")' | head -n1)
-    [[ -n "$content" ]] || return 1
-
-    [[ ",$content," =~ ,${content_type}, ]]
+    storages=$(list_node_storages "$content_type") || return 1
+    grep -qxF -- "$storage_name" <<<"$storages"
 }
 
 select_storage_for_content() {
     local content_type="$1"
     local storage_role="$2"
-    local storage_json
+    local storages local_content
     local choices=()
     local i sel
 
     printf '[%s] Querying selectable storages for %s (content: %s)...\n' "$(date '+%F %T')" "$storage_role" "$content_type" >&2
-    storage_json=$(pvesh get /storage --output-format json 2>/dev/null) || true
-    [[ -n "$storage_json" ]] || die "Failed to query storage list via pvesh for ${storage_role}."
-
-    mapfile -t choices < <(printf '%s\n' "$storage_json" | jq -r --arg c "$content_type" '.[] | select((.enabled==1) or (.enabled? == null)) | select((.content // "") | test("(^|,)" + $c + "(,|$)")) | .storage' 2>/dev/null || true)
+    storages=$(list_node_storages "$content_type") || die "Failed to query storage list via pvesh for ${storage_role}."
+    [[ -z "$storages" ]] || mapfile -t choices <<<"$storages"
 
     if [[ ${#choices[@]} -eq 0 ]]; then
-        die "No available storage found for ${storage_role} (required content type: ${content_type})."
+        if [[ "$content_type" == "vztmpl" ]]; then
+            # Only show how to allow it: the storage configuration is the user's
+            local_content=$(pvesh get /storage/local --output-format json 2>/dev/null | jq -r '.content // ""') || local_content=""
+            [[ -z "$local_content" || "$local_content" == *vztmpl* ]] || warn "To keep CT templates on the storage 'local', run: pvesm set local --content ${local_content},vztmpl"
+        fi
+        die "No storage on node $(hostname -s) can be used for ${storage_role} (required content type: ${content_type}; it must be enabled and active on this node)."
     elif [[ ${#choices[@]} -eq 1 ]]; then
         printf '[%s] Auto-selected %s: %s\n' "$(date '+%F %T')" "$storage_role" "${choices[0]}" >&2
         printf '%s\n' "${choices[0]}"
@@ -499,14 +510,14 @@ if [[ -z "$ROOTFS_STORAGE" ]]; then
     ROOTFS_STORAGE="$(select_storage_for_content "rootdir" "rootfs")"
 else
     storage_supports_content "$ROOTFS_STORAGE" "rootdir" \
-        || die "Storage '${ROOTFS_STORAGE}' cannot be used for rootfs (required content type: rootdir)."
+        || die "Storage '${ROOTFS_STORAGE}' cannot be used for rootfs on this node (required content type: rootdir)."
 fi
 
 if [[ -z "$TEMPLATE_STORAGE" ]]; then
     TEMPLATE_STORAGE="$(select_storage_for_content "vztmpl" "template")"
 else
     storage_supports_content "$TEMPLATE_STORAGE" "vztmpl" \
-        || die "Storage '${TEMPLATE_STORAGE}' cannot be used for template (required content type: vztmpl)."
+        || die "Storage '${TEMPLATE_STORAGE}' cannot be used for template on this node (required content type: vztmpl)."
 fi
 
 pvesm status --storage "$ROOTFS_STORAGE" >/dev/null 2>&1 \
