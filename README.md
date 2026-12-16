@@ -55,7 +55,7 @@ Even if a node failure occurs, communication can continue through gateway failov
 # In Corporate edition,
 apt install -y unzip
 unzip msl-setup-pro-x.x.x_corporate.zip    # change x to correct version number
-cd msl-setup-pro-x.x.x_corporate
+cd msl-setup
 
 # In MSL Setup (Personal Edition),
 apt install -y git
@@ -100,6 +100,8 @@ cd msl-setup
 #   3. Restore cluster configuration (calls 0103_clusterSetup.sh --restore)
 #   4. Restore network configuration to backup state (calls 0102_setupNetwork.sh --restore)
 #   Your hook /etc/pve/mslsetup/msl-gw-hook.local.sh is kept (see 3.5)
+#   NetBird edition: the saved data and certificate (nb_data_backup/ and nb_cert_backup/, they contain secrets) are kept, too
+#   If you do not reinstall, delete them with the commands shown at the end
 
 # (Optional) Cluster operation commands
 # No action is required if the Proxmox cluster was already enabled during the initial setup in v2.0 or later.
@@ -179,6 +181,24 @@ To install v2.x, uninstall v1.x first by running `./99_uninstall.sh`, then proce
 If v2.1.4 or earlier is installed, run `./01_networkSetup.sh --restore` (or `./99_uninstall.sh`) **with that version** before using this version.
 This version restores with the settings saved at install (`sdn_backup/.env`), which older versions do not save, so `00_configNetwork.sh` and `01_networkSetup.sh` stop with an error on an installation made by an older version.
 
+**Updating from v2.2.0 or later**: replace the files in the directory you installed from. The settings saved at install (`.env`, `sdn_backup/`, and so on) are in that directory, so do not install from a new one. Check the release notes for what to run after that; an installation that works does not need to be set up again.
+
+```bash
+# Personal edition (git clone)
+cd msl-setup && git pull
+
+# zip file: extract it over the directory msl-setup
+# (v2.2.3 and earlier made a directory with the version in its name. Rename it once:)
+mv msl-setup-pro-2.2.x_corporate msl-setup    # only if your directory has such a name
+unzip -o msl-setup-pro-x.x.x_corporate.zip
+```
+
+`cat VERSION` and the first lines of the scripts show the version of the files.
+
+**Do not do this with v2.1.4 or earlier installed**: it overwrites the old `99_uninstall.sh`, which you need first.
+
+To upgrade from v2.0.0 – v2.1.4 and keep the NICs of your tenant VMs / CTs, use the MSL migration helper `mslmigrate` (beta). It also shows which of your own firewall rules are missing after the upgrade. Follow [Upgrading from an Older Version](https://github.com/zelogx/msl-setup/wiki/Upgrading-from-an-Older-Version-%28MSL-Migration-Helper-beta%29) in the Wiki, and do not update the files of the old version before it is uninstalled.
+
 ### 3.4. Network addresses
 
 MSL Setup proposes the network addresses automatically and rejects values that overlap with existing networks. It cannot detect every existing network (for example, an IP set inside a stopped VM), so make sure that the proposed addresses do not overlap with existing networks.
@@ -208,7 +228,7 @@ See [Extension Point: User Hook](https://github.com/zelogx/msl-setup/wiki/Extens
     Zones, VNets, subnets, and IPSets with other names are kept. Do not use the names above for your own objects. If you change the Datacenter / host firewall options while MSL Setup is installed, set them again after a re-run or restore. The backup is deleted after a successful restore / uninstall, and the next run takes a new one.
 
 - **Stop the VMs / CTs in the tenants before restore and uninstall**  
-    If `01_networkSetup.sh --restore` or `99_uninstall.sh` is run while VMs / CTs connected to a tenant (`vnetpjNN`) are running, the bridge and the gateway address of that tenant remain on the host, and `00_configNetwork.sh` then reports an overlap with an existing network. Stop those VMs / CTs first. If it has already happened, stop them and run `ifreload -a` on the node.
+    If `01_networkSetup.sh --restore` or `99_uninstall.sh` is run while VMs / CTs connected to a tenant (`vnetpjNN`) are running, the bridge and the gateway address of that tenant remain on the host, and `00_configNetwork.sh` then reports an overlap with an existing network. Stop those VMs / CTs first. If it has already happened, stop them and run `ifreload -a` on the node. `mslmigrate export` (see 3.3) also stops them for an upgrade.
 
 - **Error when recreating a Pritunl VM (Pritunl edition)**
    When reinstalling after manually detaching a disk from the VM, an orphan volume may remain (the workaround is now shown in the error message).

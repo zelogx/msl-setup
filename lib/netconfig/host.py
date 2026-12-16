@@ -42,6 +42,10 @@ CONFIG_FILES = ("/etc/network/interfaces", "/etc/pve/sdn/vnets.cfg", "/etc/pve/s
 # of MSL Setup itself, not existing networks.
 MSL_VNET_NAME_RE = re.compile(r"^(vpndmzvn|vnetpj[0-9]{2})$")
 
+# Temporary bridges of mslmigrate (TMP_PREFIX of mslmigrate). During an upgrade
+# the tenant guests are on them, so their addresses are tenant networks too.
+MIGRATE_BRIDGE_RE = re.compile(r"^vmbrpj[0-9]+$")
+
 Log = Callable[[str, str], None]
 
 
@@ -269,7 +273,8 @@ class SystemHost:
     def _from_guests(self) -> List[Tuple[str, str]]:
         """ip= of the VM / CT configurations (cloud-init ipconfigN, LXC netN).
 
-        Addresses of NICs on an MSL VNet (bridge vnetpjNN / vpndmzvn) are
+        Addresses of NICs on an MSL VNet (bridge vnetpjNN / vpndmzvn), or on a
+        temporary bridge of mslmigrate (vmbrpjNN, upgrade in progress), are
         skipped: they are the tenant networks of MSL Setup (kept in the guest
         configuration after a restore), not existing networks.
         """
@@ -307,6 +312,9 @@ class SystemHost:
                 bridge = re.search(r"(?:^|,)bridge=([^,]+)", nic if isinstance(nic, str) else "")
                 if bridge and MSL_VNET_NAME_RE.match(bridge.group(1)):
                     self.log("INFO", f"{what} {key}: on MSL VNet {bridge.group(1)}; not an existing network")
+                    continue
+                if bridge and MIGRATE_BRIDGE_RE.match(bridge.group(1)):
+                    self.log("INFO", f"{what} {key}: on {bridge.group(1)} of mslmigrate; not an existing network")
                     continue
                 cidr = m.group(1) if m.group(2) else f"{m.group(1)}/32"
                 found.append((cidr, f"{what} {key}"))

@@ -56,7 +56,7 @@ rootでPVEへSSHログイン。
 # Downloadしたzipファイルをscpなどで置いてください。
 apt install -y unzip
 unzip msl-setup-pro-x.x.x_corporate.zip    # change x to correct version number
-cd msl-setup-pro-x.x.x_corporate
+cd msl-setup
 
 # Personal editionの場合
 apt install -y git
@@ -98,6 +98,8 @@ cd msl-setup
 ./99_uninstall.sh jp   # 言語: en|jp (省略時 en)
 # 先にテナント（vnetpjXX）の VM・CT を停止してください（既知の問題を参照）
 # 利用者のフック /etc/pve/mslsetup/msl-gw-hook.local.sh は残ります（4.5 を参照）
+# NetBird 版: データと証明書の退避（nb_data_backup/ と nb_cert_backup/。秘密情報を含みます）も残ります
+# 再インストールしない場合は、最後に表示されるコマンドで削除してください
 
 # (任意）クラスタ運用コマンド
 # v2.0以降の初期セットアップ時に既にProxmoxクラスタ状態だった場合は投入不要
@@ -179,6 +181,24 @@ v2.xをインストールする場合はv1.xを./99_uninstall.shでアンイン�
 v2.1.4 以前の版を導入している場合は、この版を使う前に、**導入したときの版で** `./01_networkSetup.sh --restore`（または `./99_uninstall.sh`）を実行してください。
 この版は、導入したときに保存した設定（`sdn_backup/.env`）でリストアします。以前の版はこれを保存していないので、以前の版で導入した環境では、`00_configNetwork.sh` と `01_networkSetup.sh` がエラーで止まります。
 
+**v2.2.0 以降からの更新**: インストールしたディレクトリのファイルを差し替えてください。導入したときの設定（`.env`、`sdn_backup/` など）がそのディレクトリにあるので、別のディレクトリに置かないでください。その後に実行するものは、リリースノートを参照してください。動いている環境を作り直す必要はありません。
+
+```bash
+# Personal 版（git clone）
+cd msl-setup && git pull
+
+# zip ファイル: ディレクトリ msl-setup に上書きで展開する
+# （v2.2.3 以前の zip は、版の入った名前のディレクトリを作りました。一度だけ名前を変えてください）
+mv msl-setup-pro-2.2.x_corporate msl-setup    # そのような名前の場合だけ
+unzip -o msl-setup-pro-x.x.x_corporate.zip
+```
+
+ファイルの版は、`cat VERSION` か、スクリプトの最初の表示で確認できます。
+
+**v2.1.4 以前を導入している場合は、この方法で更新しないでください。** 先に必要な旧版の `99_uninstall.sh` が上書きされます。
+
+v2.0.0〜v2.1.4 から、テナントの VM・CT の NIC の設定を保ったままアップグレードするには、MSL migration helper `mslmigrate`（β）を使ってください。アップグレードの後に無くなった、ご自身のファイアウォールルールも確認できます。手順は Wiki の[旧版からのアップグレード](https://github.com/zelogx/msl-setup/wiki/%E6%97%A7%E7%89%88%E3%81%8B%E3%82%89%E3%81%AE%E3%82%A2%E3%83%83%E3%83%97%E3%82%B0%E3%83%AC%E3%83%BC%E3%83%89%EF%BC%88MSL-migration-helper-%CE%B2%EF%BC%89)を参照してください。旧版のファイルは、アンインストールが終わるまで更新しないでください。
+
 ### 4.4. ネットワークアドレス
 
 MSL Setup はネットワークアドレスを自動で提案し、既設ネットワークと重なる値は入力できないようにしています。ただし、すべての既設ネットワークを検出できるわけではない（停止中の VM の中で設定した IP など）ので、提案されたアドレスが既設ネットワークと重ならないことは確かめてください。
@@ -208,7 +228,7 @@ MSL Setup はネットワークアドレスを自動で提案し、既設ネッ�
    これ以外の名前の Zone・VNet・Subnet・IPSet は削除されません。ご自身で作成するものには、上記の名前を使わないでください。MSL Setup の導入中に Datacenter / ホストのファイアウォールのオプションを変更した場合は、再実行・リストアの後に設定し直してください。バックアップはリストア・アンインストールの成功後に削除され、次回の実行時に取り直されます。
 
 - **リストア・アンインストールの前に、テナントの VM・CT を停止してください**  
-   テナント（`vnetpjNN`）につながる VM・CT を起動したまま `01_networkSetup.sh --restore` や `99_uninstall.sh` を実行すると、そのテナントのブリッジとゲートウェイのアドレスがホストに残り、その後の `00_configNetwork.sh` で既設ネットワークとの重複として扱われます。先にそれらの VM・CT を停止してください。既に残ってしまった場合は、VM・CT を停止してから、そのノードで `ifreload -a` を実行してください。
+   テナント（`vnetpjNN`）につながる VM・CT を起動したまま `01_networkSetup.sh --restore` や `99_uninstall.sh` を実行すると、そのテナントのブリッジとゲートウェイのアドレスがホストに残り、その後の `00_configNetwork.sh` で既設ネットワークとの重複として扱われます。先にそれらの VM・CT を停止してください。既に残ってしまった場合は、VM・CT を停止してから、そのノードで `ifreload -a` を実行してください。アップグレードのときは、`mslmigrate export`（4.3 を参照）でも停止できます。
 
 - **Pritunl VM再作成時のエラー（Pritunl 版）**
    手動でVMからディスクをデタッチした状態での再インストール時、orphan volumeが残ることがある（対処法はエラーメッセージに表示するようにしました）

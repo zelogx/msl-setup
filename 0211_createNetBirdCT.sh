@@ -29,15 +29,13 @@
 #   - 01_networkSetup.sh done (vpndmzvn exists)
 #
 # Usage:
-#   ./0211_createNetBirdCT.sh [en|jp] [--destroy] [--no-data-backup]
-#     --no-data-backup: do not save the NetBird data before removing the CT
-#                       (99, which removes nb_data_backup/)
+#   ./0211_createNetBirdCT.sh [en|jp] [--destroy]
 #   Environment (set by 02_vpnSetup.sh / for runs without a terminal):
 #     MSL_NB_IPV4_INBOUND=yes|no   no (DS-Lite): IPv6 is required, the port
 #                                  forward check over IPv4 is skipped
 #     MSL_CT_STORAGE / MSL_TEMPLATE_STORAGE   storages when several exist
 #     MSL_NB_SKIP_DATA_BACKUP=1    remove the CT without saving its data (a CT
-#                                  that cannot be read; not documented)
+#                                  that cannot be read; shown when saving fails)
 #
 # Notes:
 #   - The CT is a black-box VPN gateway at the place of the Pritunl VM: eth0 =
@@ -63,14 +61,12 @@ cd "$SCRIPT_DIR"
 
 MSL_LANG="en"
 DESTROY_ONLY=false
-DATA_BACKUP=true
 for arg in "$@"; do
     case "$arg" in
         en|jp) MSL_LANG="$arg" ;;
         --destroy) DESTROY_ONLY=true ;;
-        --no-data-backup) DATA_BACKUP=false ;;
         *)
-            echo "Usage: $0 [en|jp] [--destroy] [--no-data-backup]"
+            echo "Usage: $0 [en|jp] [--destroy]"
             exit 1
             ;;
     esac
@@ -232,8 +228,7 @@ save_nb_data() {
 # Function: backup_netbird_data
 # Description: Before the stopped CT ($1) is destroyed: mount its root file
 #              system and save its NetBird data (save_nb_data; REVIEW_NOTES
-#              F-56). Skipped with --no-data-backup (99) or
-#              MSL_NB_SKIP_DATA_BACKUP=1. On an error the CT is not
+#              F-56). Skipped with MSL_NB_SKIP_DATA_BACKUP=1. On an error the CT is not
 #              destroyed: it is started again if it was running ($2) and the
 #              script stops.
 #
@@ -242,10 +237,6 @@ save_nb_data() {
 ################################################################################
 backup_netbird_data() {
     local ctid="$1" was_running="$2" out root rc=0
-    if [[ "$DATA_BACKUP" != true ]]; then
-        log_info "NetBird data of CT ${ctid} not saved (--no-data-backup)"
-        return 0
-    fi
     if [[ "${MSL_NB_SKIP_DATA_BACKUP:-}" == "1" ]]; then
         log_warn "NetBird data of CT ${ctid} not saved (MSL_NB_SKIP_DATA_BACKUP=1)" -c
         return 0

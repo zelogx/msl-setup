@@ -15,6 +15,7 @@
 #   - die(): Error exit with cleanup
 #   - validate_ip(): IP address validation
 #   - setup_logging(): Initialize logging with optional context name
+#   - msl_show_version(): Version of MSL Setup (VERSION) to the console and log
 #   - msl_require_env_version() / msl_require_current_install(): Refuse a .env
 #     or an install of an older version (ENV_VERSION)
 #   - vpn_record_read() / vpn_record_write() / vpn_record_remove(): The record
@@ -63,7 +64,7 @@ readonly MSL_NB_CMD=/usr/local/bin/mslnb
 readonly MSL_NB_HOST_ENV=/var/lib/mslsetup/netbird.env
 # The data of the NetBird server saved before its CT is removed (REVIEW_NOTES
 # F-56): <dir>/<domain>/data.tar.gz, meta.env, owner.env (secrets: root
-# 0700 / 0600). Written by 0211, read by 0212, removed by 99.
+# 0700 / 0600). Written by 0211, read by 0212, kept by 99 (F-64).
 readonly MSL_NB_DATA_BACKUP_DIR="${PROJECT_ROOT}/nb_data_backup"
 
 # Create required directories
@@ -83,6 +84,19 @@ MSL_VERBOSE="${MSL_VERBOSE:-false}"
 # Initial root password of the Pritunl VM. Set by cloud-init (0201) and shown
 # in the VM notes (0202), which ask the user to change it on first login.
 readonly PRITUNL_VM_ROOT_PASSWORD='Ze!0gx'
+
+# -----------------------------------------------------------------------------
+# Function: msl_show_version
+# Description: Show the version of these files (the file VERSION of the
+#              installation directory) on the console and in the log. Called
+#              first by 01, 02, 0301 and 99; 00 reads the same file.
+# -----------------------------------------------------------------------------
+msl_show_version() {
+    local version=""
+    IFS= read -r version 2>/dev/null < "${PROJECT_ROOT}/VERSION" || true
+    echo "Zelogx MSL Setup ${version:+v}${version:-(unknown version)}"
+    log_info "MSL Setup version: ${version:-unknown} (${PROJECT_ROOT})"
+}
 
 # -----------------------------------------------------------------------------
 # Function: setup_logging

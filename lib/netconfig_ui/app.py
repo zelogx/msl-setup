@@ -46,13 +46,14 @@ class App(urwid.Widget):
 
     def __init__(self, runner, lang: str, msg: dict, env_path: str = "", reference_env: str = "",
                  log: Optional[Callable[[str, str], None]] = None,
-                 timed: Optional[Callable] = None) -> None:
+                 timed: Optional[Callable] = None, version: str = "") -> None:
         """runner: ConfigRunner of 00 (proposals, existing networks, .env, SVG).
         env_path: the .env to offer to load. reference_env: the .env shown in
-        reference (read-only) mode."""
+        reference (read-only) mode. version: shown after the title."""
         super().__init__()
         self.lang = lang
         self.msg = msg
+        self.version = version
         self.log = log or (lambda level, text: None)
         self.timed = timed or (lambda what, func, *args: func(*args))
         self.editor = editor_mod.Editor(runner, lang, msg, log=self.log)
@@ -474,7 +475,8 @@ class App(urwid.Widget):
         return widget
 
     def _title_row(self) -> urwid.Widget:
-        parts: list = [urwid.Text(("title", f"  {self.msg['title']}"), wrap="clip")]
+        version = f"  v{self.version}" if self.version else ""
+        parts: list = [urwid.Text(("title", f"  {self.msg['title']}{version}"), wrap="clip")]
         if self.reference:
             parts.append(("pack", urwid.Text(("marker", self.msg["reference_marker"]))))
             parts.append((2, urwid.Text("")))

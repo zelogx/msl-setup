@@ -36,17 +36,22 @@ MSG_UNINSTALL_PREREQ_ITEM1="  - VM/CT は削除されません（Pool からは�
 MSG_UNINSTALL_PREREQ_ITEM2="  - vnetpjXX は無くなるので、次に起動する前に NIC を別のブリッジ（例: vmbr0）に付け替えてください"
 MSG_UNINSTALL_WARNING="警告: MSL Setup が作成した以下のものが削除されます:"
 MSG_UNINSTALL_ITEM1="  - セルフケアポータルの Pool・グループ・ユーザー・権限（Corporate 版）"
-MSG_UNINSTALL_ITEM2="  - VPN サーバー（Pritunl VM / NetBird の CT）と、退避した NetBird のデータ・証明書"
+MSG_UNINSTALL_ITEM2="  - VPN サーバー（Pritunl VM / NetBird の CT）"
 MSG_UNINSTALL_ITEM3="  - クラスタの設定（VIP、keepalived）と、SDN の Zone・VNet・IPSet・ファイアウォールルール"
 MSG_UNINSTALL_ITEM4="  - Datacenter / ホストのファイアウォールのオプションは、導入前の値に戻ります"
-MSG_UNINSTALL_KEPT="残るもの: /etc/pve/mslsetup/msl-gw-hook.local.sh（利用者作成のフック）"
+MSG_UNINSTALL_KEPT="残るもの:"
+MSG_UNINSTALL_KEPT_HOOK="  - /etc/pve/mslsetup/msl-gw-hook.local.sh（利用者作成のフック）"
+MSG_UNINSTALL_KEPT_NETBIRD="  - NetBird のデータと証明書の退避（nb_data_backup/ と nb_cert_backup/。消し方は最後に表示します）"
+MSG_UNINSTALL_NB_KEPT="NetBird のデータと証明書を残しました（ユーザー・デバイスなどの秘密情報を含みます）:"
+MSG_UNINSTALL_NB_DELETE="同じ設定で再インストールすると、以前のユーザーとデバイスが戻ります。
+再インストールしない場合は、削除してください:
+  退避だけ:                     rm -rf%s
+  MSL Setup のディレクトリごと: rm -rf%s"
 MSG_UNINSTALL_CONFIRM="アンインストールを実行してもよろしいですか？ [y/N]"
 MSG_UNINSTALL_CANCELLED="アンインストールがキャンセルされました。"
 MSG_UNINSTALL_STARTING="アンインストール処理を開始します..."
 MSG_UNINSTALL_STEP1="ステップ1: RBAC設定を削除しています..."
 MSG_UNINSTALL_STEP2="ステップ2: VPN サーバー（Pritunl VM / NetBird の CT）を破棄しています..."
-MSG_UNINSTALL_CERT_BACKUP_REMOVED="保存していた NetBird の証明書（nb_cert_backup/）を削除しました。"
-MSG_UNINSTALL_DATA_BACKUP_REMOVED="退避していた NetBird のデータ（nb_data_backup/）を削除しました。"
 MSG_UNINSTALL_STEP3="ステップ3: クラスタ設定を復元しています..."
 MSG_UNINSTALL_STEP4="ステップ4: ネットワーク設定を復元しています..."
 MSG_UNINSTALL_STEP5="ステップ5: ネットワーク図（SVG とノードのメモ）を削除しています..."
@@ -450,9 +455,10 @@ MSG_NB_CT_PREV_FOUND="前回の NetBird の CT（CTID %s）を削除していま
 MSG_NB_CT_REMOVED="前回の NetBird の CT を削除しました。"
 # NetBird のデータの退避（REVIEW_NOTES F-56）
 MSG_NB_DATA_SAVED="NetBird のデータ（利用者と端末の登録）を %s に退避しました。
-  同じ設定で ./02_vpnSetup.sh を実行すると戻します。./99_uninstall.sh で削除されます。"
+  同じ設定で ./02_vpnSetup.sh を実行すると戻します。秘密情報を含みます。"
 MSG_NB_DATA_NOT_SAVED_INCOMPLETE="CT %s は構築が終わっていないため、データを退避しません（nb_data_backup/ にある前回の退避は残します）。"
-MSG_NB_DATA_BACKUP_FAILED="エラー: CT %s の NetBird のデータを退避できませんでした。CT は削除していません。ログを確認してください: %s"
+MSG_NB_DATA_BACKUP_FAILED="エラー: CT %s の NetBird のデータを退避できませんでした。CT は削除していません。ログを確認してください: %s
+  データが要らない場合は、先頭に MSL_NB_SKIP_DATA_BACKUP=1 を付けて同じコマンドを実行すると、退避せずに CT を削除します。"
 MSG_NB_CT_NONE="削除する NetBird の CT はありません。"
 MSG_NB_CT_RECORD_OTHER="記録されている VPN サーバー（VMID %s）は %s のサーバーで、NetBird の CT ではありません。触りません。"
 MSG_NB_STORAGE_LABEL_TEMPLATE="CT のテンプレート（vztmpl）"

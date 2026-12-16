@@ -79,6 +79,15 @@ def _mlog(level: str, msg: str) -> None:
         pass
 
 
+def _msl_version() -> str:
+    """Version of these files (the file VERSION), or "" when it cannot be read."""
+    try:
+        with open(os.path.join(PROJECT_ROOT, "VERSION"), encoding="utf-8") as f:
+            return f.readline().strip()
+    except OSError:
+        return ""
+
+
 def _timed(what: str, func, *args, **kwargs):
     """Run func, logging its start, end and duration (K-21)."""
     _mlog("INFO", f"{what} started")
@@ -698,6 +707,8 @@ def main() -> int:
     # Installed already: reference (read-only) mode, or guidance and exit.
     # Decided first (needs only Python and ip), so that the guidance cases
     # exit without installing packages, creating .uuid or sending the probe.
+    version = _msl_version()
+    _mlog("INFO", f"MSL Setup version: {version or 'unknown'} ({PROJECT_ROOT})")
     state, detail = _detect_install_state(lang)
     _mlog("INFO", f"Install state: {state} {detail.splitlines()[0] if detail else ''}")
     if state == "exit":
@@ -729,7 +740,7 @@ def main() -> int:
 
     env_path = os.path.join(SCRIPT_DIR, ".env")
     try:
-        app = tui.App(ConfigRunner(lang), lang, MESSAGES[lang],
+        app = tui.App(ConfigRunner(lang), lang, MESSAGES[lang], version=version,
                       env_path="" if reference_env or not os.path.isfile(env_path) else env_path,
                       reference_env=reference_env, log=_mlog, timed=_timed)
         tui.run(app)

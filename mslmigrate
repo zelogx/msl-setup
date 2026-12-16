@@ -1,0 +1,1043 @@
+#!/usr/bin/env python3
+################################################################################
+# Zelogx™ Multi-Project Secure Lab Setup
+#
+# © 2026 Zelogx. Zelogx™ and the Zelogx logo are trademarks
+# of the Zelogx Project. All other marks are property of their respective owners.
+#
+# Filename: mslmigrate
+# Purpose: MSL migration helper (beta). Keeps the NICs of the tenant VMs / CTs
+#          and shows / puts back your own firewall and network settings when
+#          MSL Setup is upgraded by uninstall + reinstall.
+#
+# Main functions/commands used:
+#   - export:       save a snapshot, make temporary isolated bridges
+#                   (vmbrpjNN), shut down the guests on vnetpjNN and move them
+#   - restore-nics: write back the original netX lines, start the guests that
+#                   were running, put them back in their pools, remove the
+#                   temporary bridges
+#   - fw-show:      compare the saved firewall rules with the rules now
+#   - fw-restore:   put back aliases, IPSets, security groups and rules
+#   - net-diff:     compare firewall options, interfaces, routes, keepalived
+#
+# Dependencies:
+#   - python3 (standard library only), pvesh, tar, ip
+#   - ssh as root between the cluster nodes (files and routes of other nodes)
+#
+# Usage:
+#   mslmigrate export [--dry-run] [--exclude-vnet VNET]... [--timeout SEC]
+#   mslmigrate export --resume
+#   (99_uninstall.sh of the old version, then install the new version)
+#   mslmigrate restore-nics [--no-start]
+#   mslmigrate fw-show    [--scope cluster|node:NAME|guest:VMID|group:NAME]
+#   mslmigrate fw-restore [--scope ...]
+#   mslmigrate net-diff
+#
+# Notes:
+#   - Standalone (does not use lib/), English messages, console only (as
+#     mslcm and msldhcp). Not installed in /usr/local/bin: it runs before the
+#     uninstall of the old version and after the install of the new one.
+#   - The snapshots are in /root/mslmigrate/ (root only), outside of every
+#     place 99_uninstall.sh removes. They hold secrets (the keepalived
+#     password): delete them when the upgrade is done.
+#   - 00_configNetwork.sh ignores the guest addresses on vmbrpjNN
+#     (MIGRATE_BRIDGE_RE of lib/netconfig/host.py): keep the two names equal.
+#   - pvesh on the CLI waits for tasks (start, shutdown, network reload) but
+#     returns 0 even if the task failed: check the result, not the exit code.
+################################################################################
+
+import argparse
+import concurrent.futures
+import datetime
+import difflib
+import json
+import os
+import re
+import shlex
+import shutil
+import socket
+import subprocess
+import sys
+import time
+
+BASE_DIR = "/root/mslmigrate"
+TMP_PREFIX = "vmbrpj"
+# Comment of the temporary bridges: only bridges with it are used and removed
+BRIDGE_MARK = "mslmigrate temporary"
+# IPSets made by MSL Setup (MSL_IPSET_NAME_REGEX of lib/sdn_backup_restore.sh)
+MSL_IPSET_RE = re.compile(r"^(devpjs|mainlan|vpn_guest_pool|all_private_ip|vxlan_peers)$")
+
+# keepalived.conf, every notify script it points to, and MSL if-up/down hooks
+KEEPALIVED_DUMP = r"""
+for f in /etc/keepalived/keepalived.conf \
+         $(grep -hoE 'notify[a-z_]*[[:space:]]+"?[^"[:space:]]+' /etc/keepalived/keepalived.conf 2>/dev/null | awk '{gsub(/"/,"",$2); print $2}' | sort -u) \
+         /etc/network/if-up.d/*msl* /etc/network/if-down.d/*msl* \
+         /etc/pve/mslsetup/msl-gw-hook.local.sh; do
+  [ -f "$f" ] && { echo "### $f"; cat "$f"; }
+done
+true
+"""
+INTERFACES_D_DUMP = r"""
+for f in /etc/network/interfaces.d/*; do
+  [ -f "$f" ] && { echo "### $f"; cat "$f"; }
+done
+true
+"""
+NET_COMMANDS = [
+    ("keepalived", KEEPALIVED_DUMP),
+    ("interfaces", "cat /etc/network/interfaces"),
+    ("interfaces_d", INTERFACES_D_DUMP),
+    ("route4", "ip -4 route show table all"),
+    ("route6", "ip -6 route show table all"),
+    ("rules", "ip rule; ip -6 rule"),
+]
+RULE_FIELDS = ["type", "action", "macro", "source", "dest", "proto", "dport",
+               "sport", "iface", "icmp-type", "log", "comment", "enable"]
+
+
+# ---------------------------------------------------------------- helpers
+
+def die(msg):
+    print(f"ERROR: {msg}", file=sys.stderr)
+    sys.exit(1)
+
+
+def pvesh(method, path, **params):
+    """Run pvesh and return the decoded result. Raises RuntimeError.
+
+    stdin is /dev/null: tasks would otherwise take the terminal, also when
+    several run in parallel. The locale is for comments that are not ASCII.
+    """
+    cmd = ["pvesh", method, path, "--output-format", "json"]
+    for k, v in params.items():
+        if v is not None:
+            cmd += [f"--{k.replace('_', '-')}", str(v)]
+    r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8",
+                       stdin=subprocess.DEVNULL, env=dict(os.environ, LC_ALL="C.UTF-8"))
+    if r.returncode != 0:
+        raise RuntimeError(f"{' '.join(cmd)}\n{r.stderr.strip()}")
+    out = r.stdout.strip()
+    if not out:
+        return None
+    try:
+        return json.loads(out)
+    except json.JSONDecodeError:
+        return out      # output of a task
+
+
+def pget(path, **params):
+    """pvesh get. A failure is an error, never an empty result."""
+    return pvesh("get", path, **params)
+
+
+def short(ex):
+    """Last line of an error of pvesh."""
+    lines = str(ex).strip().splitlines()
+    return lines[-1] if lines else "unknown error"
+
+
+_node_ips = None
+
+
+def on_node(node, shell_cmd):
+    """Run a shell command on a node (local, or ssh with the options that
+    Proxmox VE uses between nodes). Returns (rc, stdout, stderr); a failed
+    ssh connection is an error."""
+    global _node_ips
+    if node == socket.gethostname().split(".")[0]:
+        cmd = ["bash", "-c", shell_cmd]
+    else:
+        if _node_ips is None:
+            _node_ips = {n["name"]: n.get("ip") for n in pget("/cluster/status") or []
+                         if n.get("type") == "node"}
+        cmd = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", f"HostKeyAlias={node}"]
+        known = f"/etc/pve/nodes/{node}/ssh_known_hosts"
+        if os.path.isfile(known):
+            cmd += ["-o", f"UserKnownHostsFile={known}", "-o", "GlobalKnownHostsFile=none"]
+        cmd += [f"root@{_node_ips.get(node) or node}", shell_cmd]
+    r = subprocess.run(cmd, capture_output=True, text=True, errors="replace", stdin=subprocess.DEVNULL)
+    if cmd[0] == "ssh" and r.returncode == 255:
+        raise RuntimeError(f"ssh to node {node} failed: {r.stderr.strip()}")
+    return r.returncode, r.stdout, r.stderr
+
+
+def node_network(node):
+    """Output of the commands that describe the network of a node."""
+    rec = {}
+    for key, c in NET_COMMANDS:
+        rc, out, err = on_node(node, c)
+        rec[key] = out if rc == 0 else f"(failed: {err.strip()})"
+    return rec
+
+
+def pending_network_changes(nodes):
+    """Nodes with changes made in the GUI but not applied yet: applying the
+    temporary bridges would apply them too."""
+    found = []
+    for n in nodes:
+        _, out, _ = on_node(n, "[ -e /etc/network/interfaces.new ] && echo pending || echo none")
+        if out.strip() not in ("pending", "none"):
+            raise RuntimeError(f"cannot check /etc/network/interfaces.new on {n}")
+        if out.strip() == "pending":
+            found.append(n)
+    return found
+
+
+def ask(prompt, default=""):
+    try:
+        ans = input(prompt).strip()
+    except EOFError:
+        ans = ""
+    return ans or default
+
+
+def confirm(prompt):
+    return ask(f"{prompt} [y/N]: ").lower() in ("y", "yes")
+
+
+def parse_selection(text, valid, all_items=None):
+    """'1 3 5-7' -> sorted list of the numbers in valid. 'a' -> all_items
+    (default: valid)."""
+    text = text.strip().lower()
+    if text in ("a", "all"):
+        return sorted(valid if all_items is None else all_items)
+    chosen = set()
+    for tok in re.split(r"[,\s]+", text):
+        if not tok:
+            continue
+        m = re.fullmatch(r"(\d+)-(\d+)", tok)
+        if m:
+            lo, hi = int(m.group(1)), int(m.group(2))
+            chosen.update(i for i in valid if lo <= i <= hi)
+        elif tok.isdigit() and int(tok) in valid:
+            chosen.add(int(tok))
+        else:
+            print(f"  ignored: {tok}")
+    return sorted(chosen)
+
+
+def guest_api(node, gtype, vmid):
+    return f"/nodes/{node}/{gtype}/{vmid}"
+
+
+def guest_map():
+    """{vmid: entry of /cluster/resources} of all the guests now."""
+    return {int(r["vmid"]): r for r in pget("/cluster/resources", type="vm") or []}
+
+
+def guest_status(api):
+    """running / stopped / paused"""
+    st = pget(f"{api}/status/current") or {}
+    if st.get("status") == "running" and st.get("qmpstatus") in ("paused", "suspended", "prelaunch"):
+        return "paused"
+    return st.get("status")
+
+
+def bridge_of(line):
+    m = re.search(r"(?:^|,)bridge=([^,]+)", line or "")
+    return m.group(1) if m else None
+
+
+def nic_lines(conf):
+    return {k: v for k, v in (conf or {}).items() if re.fullmatch(r"net\d+", k) and isinstance(v, str)}
+
+
+def latest_dir(d):
+    if d:
+        if not os.path.isdir(d):
+            die(f"no such directory: {d}")
+        return d
+    link = os.path.join(BASE_DIR, "latest")
+    if not os.path.exists(link):
+        die(f"no export found ({link}). Run 'export' first or pass --dir.")
+    return os.path.realpath(link)
+
+
+def load(d, name):
+    with open(os.path.join(d, name), encoding="utf-8") as f:
+        return json.load(f)
+
+
+def save(d, name, data):
+    """Write through a temporary file: an interruption keeps the old one."""
+    path = os.path.join(d, name)
+    with open(path + ".tmp", "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2, ensure_ascii=False)
+    os.replace(path + ".tmp", path)
+
+
+# ---------------------------------------------------------- firewall dump
+
+def dump_scope(api, sets=True):
+    """Rules and options under one firewall API path; with sets, also the
+    IPSets and aliases (nodes have none)."""
+    out = {"rules": pget(f"{api}/rules") or [], "options": pget(f"{api}/options") or {}}
+    if sets:
+        out["ipsets"] = {s["name"]: {"comment": s.get("comment", ""),
+                                     "entries": pget(f"{api}/ipset/{s['name']}") or []}
+                         for s in pget(f"{api}/ipset") or []}
+        out["aliases"] = pget(f"{api}/aliases") or []
+    return out
+
+
+def dump_firewall(nodes, guests):
+    fw = {"cluster": dump_scope("/cluster/firewall"), "nodes": {}, "guests": {}}
+    fw["cluster"]["groups"] = {
+        g["group"]: {"comment": g.get("comment", ""),
+                     "rules": pget(f"/cluster/firewall/groups/{g['group']}") or []}
+        for g in pget("/cluster/firewall/groups") or []}
+    for n in nodes:
+        fw["nodes"][n] = dump_scope(f"/nodes/{n}/firewall", sets=False)
+    for g in guests:
+        fw["guests"][str(g["vmid"])] = dict(
+            dump_scope(f"{guest_api(g['node'], g['type'], g['vmid'])}/firewall"),
+            node=g["node"], type=g["type"], name=g.get("name", ""))
+    return fw
+
+
+# ----------------------------------------------------------------- export
+
+def check_no_unfinished_export():
+    """A new export would lose the original NICs of guests already moved."""
+    link = os.path.join(BASE_DIR, "latest")
+    if not os.path.exists(link):
+        return
+    d = os.path.realpath(link)
+    phase = load(d, "state.json").get("phase")
+    if phase in ("bridges", "moved"):
+        die(f"the last export is not finished ({d}, phase '{phase}').\n"
+            + ("  Continue it : mslmigrate export --resume\n" if phase == "bridges" else "")
+            + "  Put the NICs back (also cancels the export): mslmigrate restore-nics\n"
+            f"  Give that record up: rm {link}")
+
+
+def find_guests(a):
+    """(guests to move, all guests, notes about guests that are not moved)"""
+    vnet_re = re.compile(rf"{re.escape(a.vnet_prefix)}(\d+)")
+    targets, everyone, notes = [], [], []
+    for r in pget("/cluster/resources", type="vm") or []:
+        g = {"vmid": int(r["vmid"]), "node": r["node"], "type": r["type"],
+             "name": r.get("name", ""), "pool": r.get("pool")}
+        api = guest_api(g["node"], g["type"], g["vmid"])
+        nics = {}
+        for k, v in nic_lines(pget(f"{api}/config")).items():
+            br = bridge_of(v) or ""
+            m = vnet_re.fullmatch(br)
+            if m and br not in a.exclude_vnet:
+                nics[k] = {"orig": v, "vnet": br, "tenant": m.group(1)}
+            elif br == "vpndmzvn":
+                notes.append(f"{g['vmid']} {g['name']}: {k} is on vpndmzvn. Not moved (normal for the VPN server).")
+        if r.get("template"):
+            if nics:
+                notes.append(f"{g['vmid']} {g['name']}: template on a tenant VNet. Not moved, keeps its NIC lines.")
+            continue
+        everyone.append(g)
+        if nics:
+            g["nics"] = nics
+            g["status"] = guest_status(api)
+            targets.append(g)
+    return targets, everyone, notes
+
+
+def tmp_bridges_of_node(node):
+    """{name: True if made by this tool} of the bridges vmbrpjNN on a node."""
+    return {i["iface"]: BRIDGE_MARK in (i.get("comments") or "")
+            for i in pget(f"/nodes/{node}/network") or []
+            if re.fullmatch(rf"{TMP_PREFIX}\d+", i["iface"])}
+
+
+def apply_network(node):
+    pvesh("set", f"/nodes/{node}/network")
+
+
+def create_snapshot(nodes, everyone, state):
+    ts = state["created"]
+    d = os.path.join(BASE_DIR, ts)
+    while os.path.exists(d):
+        d += "-2"
+    os.makedirs(d)
+    os.chmod(BASE_DIR, 0o700)   # holds the keepalived password etc.
+    print(f"\nSaving the snapshot to {d}")
+    save(d, "firewall.json", dump_firewall(nodes, everyone))
+    save(d, "sdn.json", {"vnets": pget("/cluster/sdn/vnets") or [], "zones": pget("/cluster/sdn/zones") or []})
+    save(d, "network.json", {n: node_network(n) for n in nodes})
+    paths = [p for p in ("/etc/pve/firewall", "/etc/pve/sdn", "/etc/pve/user.cfg", "/etc/pve/mslsetup")
+             if os.path.exists(p)]
+    if paths:
+        r = subprocess.run(["tar", "czPf", os.path.join(d, "etc-pve.tgz")] + paths,
+                           capture_output=True, text=True)
+        if r.returncode != 0:
+            raise RuntimeError(f"tar of /etc/pve failed: {r.stderr.strip()}")
+    save(d, "state.json", state)
+    link = os.path.join(BASE_DIR, "latest")
+    if os.path.islink(link):
+        os.unlink(link)
+    os.symlink(d, link)
+    return d
+
+
+def cmd_export(a):
+    if os.path.lexists(BASE_DIR) and not os.path.isdir(BASE_DIR):
+        die(f"{BASE_DIR} is not a directory. The snapshots are saved there: "
+            "put this command somewhere else (for example in that directory).")
+    check_no_unfinished_export()
+
+    all_nodes = pget("/nodes") or []
+    nodes = sorted(n["node"] for n in all_nodes)
+    offline = sorted(n["node"] for n in all_nodes if n.get("status") != "online")
+    if offline:
+        die(f"offline nodes: {', '.join(offline)}. Start them first.")
+
+    guests, everyone, notes = find_guests(a)
+    tenants = sorted({n["tenant"] for g in guests for n in g["nics"].values()})
+    tmp_bridges = {t: f"{TMP_PREFIX}{t}" for t in tenants}
+
+    print(f"Nodes      : {', '.join(nodes)}")
+    print(f"Tenants    : {', '.join(tenants) or '(none)'}")
+    print("Guests to move:" + ("" if guests else " (none)"))
+    for g in guests:
+        nl = ", ".join(f"{k}:{v['vnet']}->{tmp_bridges[v['tenant']]}" for k, v in g["nics"].items())
+        print(f"  {g['type']:4} {g['vmid']:>5} {g['name']:<20} {g['node']:<8} {g['status']:<8} {nl}")
+    for n in notes:
+        print(f"NOTE: {n}")
+
+    problems = []
+    # Guests in HA with the state "ignored" are handled as not in HA
+    ha = {r["sid"] for r in pget("/cluster/ha/resources") or [] if r.get("state") != "ignored"}
+    blocked = [str(g["vmid"]) for g in guests if f"{'vm' if g['type'] == 'qemu' else 'ct'}:{g['vmid']}" in ha]
+    if blocked:
+        problems.append(f"guests managed by HA: {', '.join(blocked)}. "
+                        "Set them to 'ignored' or remove them from HA first.")
+    paused = [str(g["vmid"]) for g in guests if g["status"] not in ("running", "stopped")]
+    if paused:
+        problems.append(f"guests neither running nor stopped (paused?): {', '.join(paused)}. "
+                        "Resume or stop them first.")
+    for n in pending_network_changes(nodes):
+        problems.append(f"{n}: network changes not applied yet (/etc/network/interfaces.new). "
+                        "Apply or revert them first.")
+    for n in nodes:
+        for br, ours in tmp_bridges_of_node(n).items():
+            if br in tmp_bridges.values() and not ours:
+                problems.append(f"{n}: {br} exists and was not made by mslmigrate. Rename or remove it first.")
+    for p in problems:
+        print(f"{'WARNING' if a.dry_run else 'ERROR'}: {p}", file=sys.stderr)
+    if problems and not a.dry_run:
+        sys.exit(1)
+
+    state = {"created": datetime.datetime.now().strftime("%Y%m%d-%H%M%S"),
+             "nodes": nodes, "tmp_bridges": tmp_bridges, "guests": guests, "phase": "snapshot"}
+    d = create_snapshot(nodes, everyone, state)
+    if a.dry_run:
+        print("--dry-run: snapshot only. Nothing else was changed.")
+        return
+    if not guests:
+        print("No guests on the tenant VNets. Snapshot only.")
+        return
+    if not confirm("\nCreate the temporary bridges, shut down the guests above and move them?"):
+        print("Aborted. The snapshot is kept.")
+        return
+
+    # The guests may have been started or stopped while waiting for the answer
+    for g in guests:
+        g["status"] = guest_status(guest_api(g["node"], g["type"], g["vmid"]))
+        if g["status"] not in ("running", "stopped"):
+            die(f"{g['vmid']} is {g['status']} now. Nothing was changed.")
+        g["was_running"] = g["status"] == "running"
+    state["phase"] = "bridges"
+    save(d, "state.json", state)
+
+    for n in nodes:
+        existing = tmp_bridges_of_node(n)
+        for t, br in tmp_bridges.items():
+            if br not in existing:
+                pvesh("create", f"/nodes/{n}/network", iface=br, type="bridge",
+                      autostart=1, comments=f"{BRIDGE_MARK} (tenant {t})")
+                print(f"  {n}: created {br}")
+        apply_network(n)
+        for br in tmp_bridges.values():
+            if on_node(n, f"test -d /sys/class/net/{br}")[0] != 0:
+                die(f"{n}: {br} did not come up (see the task log of the node). No guest was changed.\n"
+                    "  Cancel with: mslmigrate restore-nics")
+
+    shutdown_guests([g for g in guests if g["was_running"]], a.timeout)
+    move_nics(state, d)
+
+
+def shutdown_guests(running, timeout):
+    """Shut down in parallel (pvesh waits for each task). Never forces."""
+    if not running:
+        return
+
+    def one(g):
+        try:
+            pvesh("create", f"{guest_api(g['node'], g['type'], g['vmid'])}/status/shutdown", timeout=timeout)
+        except RuntimeError as ex:
+            return f"  {g['vmid']}: {short(ex)}"
+        return None
+
+    for g in running:
+        print(f"  shutdown {g['vmid']} ({g['name']})")
+    print(f"  waiting (up to {timeout}s) ...", flush=True)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(16, len(running))) as ex:
+        for msg in ex.map(one, running):
+            if msg:
+                print(msg)
+    left = [str(g["vmid"]) for g in running
+            if guest_status(guest_api(g["node"], g["type"], g["vmid"])) != "stopped"]
+    if left:
+        die(f"did not stop: {', '.join(left)}. No NIC was changed.\n"
+            "  Stop them yourself, then: mslmigrate export --resume\n"
+            "  Or cancel with          : mslmigrate restore-nics")
+
+
+def move_nics(state, d):
+    """Change only bridge= of the NICs. Can run again after an interruption."""
+    now = guest_map()
+    for g in state["guests"]:
+        cur = now.get(g["vmid"])
+        if cur is None:
+            print(f"  {g['vmid']}: does not exist any more - skipped")
+            continue
+        api = guest_api(cur["node"], g["type"], g["vmid"])
+        conf = nic_lines(pget(f"{api}/config"))
+        for k, nic in g["nics"].items():
+            br, line = state["tmp_bridges"][nic["tenant"]], conf.get(k)
+            if bridge_of(line) == br:
+                continue
+            if bridge_of(line) != nic["vnet"]:
+                die(f"{g['vmid']} {k} was changed since the export: {line}")
+            if line != nic["orig"]:
+                nic["orig"] = line      # changed, but still on the same VNet
+                save(d, "state.json", state)
+            new = re.sub(r"(^|,)bridge=[^,]+", rf"\g<1>bridge={br}", line)
+            pvesh("set", f"{api}/config", **{k: new})
+            print(f"  {g['vmid']} {k}: {nic['vnet']} -> {br}")
+        if g.get("pool") and cur.get("pool") == g["pool"]:
+            pvesh("set", "/pools", poolid=g["pool"], vms=g["vmid"], delete=1)
+            print(f"  {g['vmid']}: removed from pool {g['pool']}")
+    state["phase"] = "moved"
+    save(d, "state.json", state)
+    print("\nDone. Next:"
+          "\n  1. Run 99_uninstall.sh of the OLD version, in its own directory"
+          "\n  2. Install the new version with the same tenant addresses"
+          "\n  3. mslmigrate restore-nics")
+
+
+def cmd_resume(a):
+    d = latest_dir(a.dir)
+    state = load(d, "state.json")
+    if state["phase"] != "bridges":
+        die(f"nothing to resume (phase '{state['phase']}')")
+    now = guest_map()
+    left = [str(g["vmid"]) for g in state["guests"] if g["vmid"] in now and
+            guest_status(guest_api(now[g["vmid"]]["node"], g["type"], g["vmid"])) != "stopped"]
+    if left:
+        die(f"not stopped yet: {', '.join(left)}")
+    for n in state["nodes"]:
+        missing = sorted(set(state["tmp_bridges"].values()) - set(tmp_bridges_of_node(n)))
+        if missing:
+            die(f"{n}: {', '.join(missing)} missing. Cancel with 'mslmigrate restore-nics' and export again.")
+    move_nics(state, d)
+
+
+# ------------------------------------------------------------ restore-nics
+
+def cmd_restore_nics(a):
+    d = latest_dir(a.dir)
+    state = load(d, "state.json")
+    if state["phase"] not in ("bridges", "moved", "restored"):
+        die(f"nothing to restore (phase '{state['phase']}')")
+    pending = pending_network_changes(state["nodes"])
+    if pending:
+        die(f"network changes not applied yet on: {', '.join(pending)}. Apply or revert them first.")
+    vnets = {v["vnet"] for v in pget("/cluster/sdn/vnets") or []}
+    missing = sorted({n["vnet"] for g in state["guests"] for n in g["nics"].values()} - vnets)
+    if missing:
+        print(f"WARNING: these VNets do not exist now: {', '.join(missing)}")
+        if not confirm("Continue (NICs on them stay on the temporary bridges)?"):
+            return
+
+    unfinished = []     # reasons to run this command again
+    now = guest_map()
+    for g in state["guests"]:
+        cur = now.get(g["vmid"])
+        g["ready"] = False
+        if cur is None:
+            print(f"  {g['vmid']}: does not exist any more - skipped")
+            continue
+        api = guest_api(cur["node"], g["type"], g["vmid"])
+        conf = nic_lines(pget(f"{api}/config"))
+        g["ready"] = True
+        for k, nic in g["nics"].items():
+            line, br = conf.get(k), state["tmp_bridges"][nic["tenant"]]
+            if bridge_of(line) == br and nic["vnet"] in missing:
+                g["ready"] = False
+                unfinished.append(f"{g['vmid']} {k}: {nic['vnet']} does not exist")
+            elif bridge_of(line) == br:
+                pvesh("set", f"{api}/config", **{k: nic["orig"]})
+                print(f"  {g['vmid']} {k}: -> {nic['vnet']} (original line restored)")
+            elif bridge_of(line) != nic["vnet"]:
+                print(f"  {g['vmid']} {k}: changed since the export ({line}) - left as it is")
+
+    pools = {p["poolid"] for p in pget("/pools") or []}
+    for g in state["guests"]:
+        cur = now.get(g["vmid"])
+        if not g.get("pool") or cur is None or cur.get("pool") == g["pool"]:
+            continue
+        if cur.get("pool"):
+            print(f"  {g['vmid']}: is in pool {cur['pool']} now - not moved to {g['pool']}")
+        elif g["pool"] not in pools:
+            print(f"  {g['vmid']}: pool {g['pool']} does not exist now - not added")
+        else:
+            try:
+                pvesh("set", "/pools", poolid=g["pool"], vms=g["vmid"])
+                print(f"  {g['vmid']}: added back to pool {g['pool']}")
+            except RuntimeError as ex:
+                unfinished.append(f"{g['vmid']}: pool {g['pool']}: {short(ex)}")
+
+    if not a.no_start and state["phase"] != "restored":
+        for g in state["guests"]:
+            if not (g["ready"] and g.get("was_running")):
+                continue
+            api = guest_api(now[g["vmid"]]["node"], g["type"], g["vmid"])
+            if guest_status(api) == "running":
+                continue
+            print(f"  start {g['vmid']} ({g['name']})")
+            err = "see its task log"
+            try:
+                pvesh("create", f"{api}/status/start")
+            except RuntimeError as ex:
+                err = short(ex)
+            if guest_status(api) != "running":
+                unfinished.append(f"{g['vmid']}: did not start: {err}")
+
+    remove_tmp_bridges(state)
+    for g in state["guests"]:
+        g.pop("ready", None)
+    if unfinished:
+        save(d, "state.json", state)
+        print("\nNOT FINISHED:")
+        for u in unfinished:
+            print(f"  {u}")
+        die("fix the above and run 'mslmigrate restore-nics' again")
+    state["phase"] = "restored"
+    save(d, "state.json", state)
+    print("\nDone. Next: mslmigrate fw-show / fw-restore / net-diff"
+          f"\nDelete {BASE_DIR} when you do not need the snapshots any more (they hold secrets).")
+
+
+def remove_tmp_bridges(state):
+    """Remove the bridges made by this tool that no guest uses."""
+    used = set()
+    for vmid, r in guest_map().items():
+        for line in nic_lines(pget(f"{guest_api(r['node'], r['type'], vmid)}/config")).values():
+            used.add(bridge_of(line))
+    for n in state["nodes"]:
+        removed = False
+        for br, ours in sorted(tmp_bridges_of_node(n).items()):
+            if not ours or br not in state["tmp_bridges"].values():
+                continue
+            if br in used:
+                print(f"  {n}: {br} is still used - kept")
+                continue
+            pvesh("delete", f"/nodes/{n}/network/{br}")
+            print(f"  {n}: removed {br}")
+            removed = True
+        if removed:
+            apply_network(n)
+
+
+# ---------------------------------------------------------- firewall rules
+
+def rule_enabled(r):
+    return str(r.get("enable", 1)) != "0"
+
+
+def rule_body(r):
+    """What a rule does and its comment, without its position and enable."""
+    return tuple(str(r.get(f, "")) for f in RULE_FIELDS if f != "enable")
+
+
+def rule_key(r):
+    return rule_body(r) + (rule_enabled(r),)
+
+
+def by_pos(rules):
+    return sorted(rules, key=lambda r: int(r.get("pos", 0)))
+
+
+def rule_str(r):
+    parts = [r.get("type", "").upper(), r.get("action", "")]
+    if r.get("macro"):
+        parts.append(f"macro={r['macro']}")
+    for f in ("iface", "source", "dest", "proto", "sport", "dport", "icmp-type"):
+        if r.get(f):
+            parts.append(f"{f}={r[f]}")
+    if not rule_enabled(r):
+        parts.append("(disabled)")
+    if r.get("log") and r.get("log") != "nolog":
+        parts.append(f"log={r['log']}")
+    if r.get("comment"):
+        parts.append(f"# {r['comment']}")
+    msl = "MSL " if str(r.get("comment", "")).startswith("MSL") else ""
+    return msl + " ".join(parts)
+
+
+def print_rules(label, saved_rules, current_rules):
+    same, body = {}, {}
+    for r in by_pos(current_rules):
+        same.setdefault(rule_key(r), []).append(str(r.get("pos", 0)))
+        body.setdefault(rule_body(r), []).append(str(r.get("pos", 0)))
+    print(f"\n=== {label}: rules before the uninstall ({len(saved_rules)}) ===")
+    print("  old   now  rule")
+    for r in by_pos(saved_rules):
+        if rule_key(r) in same:
+            mark = "=" + ",".join(same[rule_key(r)])
+        elif rule_body(r) in body:
+            mark = "~" + ",".join(body[rule_body(r)])
+        else:
+            mark = "+"
+        print(f"  {int(r.get('pos', 0)):>3}  {mark:<5} {rule_str(r)}")
+    print("  ( =N : the same rule is now at N   ~N : only enabled/disabled differs   + : not there now )")
+    old = {rule_body(r) for r in saved_rules}
+    new = [r for r in by_pos(current_rules) if rule_body(r) not in old]
+    if new:
+        print(f"  new: rules that were not there before ({len(new)})")
+        for r in new:
+            print(f"       {int(r.get('pos', 0)):>3}   {rule_str(r)}")
+
+
+def print_current(label, current, added):
+    print(f"\n--- {label}: rules NOW ({len(current)}) ---")
+    print("  pos  rule")
+    for r in by_pos(current):
+        print(f"  {int(r.get('pos', 0)):>3} {'*' if rule_key(r) in added else ' '} {rule_str(r)}")
+    print("  ( * : added in this session )")
+
+
+def scopes(saved, want):
+    """(label, API path now or None, saved scope) of the cluster, the nodes
+    and the guests; want limits it to one scope."""
+    if want in (None, "cluster"):
+        yield "cluster", "/cluster/firewall", saved["cluster"]
+    for n, s in saved["nodes"].items():
+        if want in (None, f"node:{n}"):
+            yield f"node:{n}", f"/nodes/{n}/firewall", s
+    guests = {str(k): v for k, v in guest_map().items()} if want is None or want.startswith("guest:") else {}
+    for vmid, s in saved["guests"].items():
+        if want in (None, f"guest:{vmid}"):
+            cur = guests.get(vmid)
+            api = f"{guest_api(cur['node'], cur['type'], vmid)}/firewall" if cur else None
+            yield f"guest:{vmid}({s.get('name', '')})", api, s
+
+
+def check_scope(saved, want):
+    if not want or want == "cluster" or want.startswith("group:"):
+        return
+    kind, _, name = want.partition(":")
+    known = {"node": saved["nodes"], "guest": saved["guests"]}.get(kind, {})
+    if name not in known:
+        die(f"unknown scope '{want}'. Use cluster, group:NAME"
+            + "".join(f", node:{n}" for n in saved["nodes"]) + " or guest:VMID (a guest in the snapshot).")
+
+
+def group_names(saved, want):
+    """Security groups saved or existing now; want limits it to one."""
+    if want and not want.startswith("group:"):
+        return [], {}, set()
+    old = saved["cluster"].get("groups", {})
+    now = {g["group"] for g in pget("/cluster/firewall/groups") or []}
+    names = [n for n in sorted(set(old) | now) if want in (None, f"group:{n}")]
+    if want and not names:
+        die(f"no security group '{want[len('group:'):]}'")
+    return names, old, now
+
+
+def cmd_fw_show(a):
+    saved = load(latest_dir(a.dir), "firewall.json")
+    check_scope(saved, a.scope)
+    for label, api, s in scopes(saved, a.scope):
+        if api is None:
+            if s["rules"]:
+                print(f"\n{label}: does not exist now - skipped")
+            continue
+        current = pget(f"{api}/rules") or []
+        if s["rules"] or current:
+            print_rules(label, s["rules"], current)
+    names, old, now = group_names(saved, a.scope)
+    for n in names:
+        print_rules(f"group:{n}", old.get(n, {}).get("rules", []),
+                    (pget(f"/cluster/firewall/groups/{n}") or []) if n in now else [])
+
+
+# ------------------------------------------------------------- fw-restore
+
+def restore_aliases(label, api, saved):
+    cur = {x["name"] for x in pget(f"{api}/aliases") or []}
+    cand = [x for x in saved.get("aliases", []) if x["name"] not in cur]
+    if not cand:
+        return
+    print(f"\n--- {label}: aliases missing now ---")
+    for i, x in enumerate(cand, 1):
+        print(f"  {i:>3}  {x['name']} = {x['cidr']}  {x.get('comment', '')}")
+    for i in parse_selection(ask("restore which? (e.g. 1 3-5, a=all, empty=skip): "), range(1, len(cand) + 1)):
+        x = cand[i - 1]
+        try:
+            pvesh("create", f"{api}/aliases", name=x["name"], cidr=x["cidr"], comment=x.get("comment") or None)
+            print(f"  + alias {x['name']}")
+        except RuntimeError as ex:
+            print(f"  failed {x['name']}: {short(ex)}")
+
+
+def restore_ipsets(label, api, saved):
+    """One pvesh call per entry: thousands of entries take 20-30 minutes
+    (known issue)."""
+    cur = {s["name"] for s in pget(f"{api}/ipset") or []}
+    rows = []
+    for n, s in sorted(saved.get("ipsets", {}).items()):
+        have = {e["cidr"] for e in pget(f"{api}/ipset/{n}") or []} if n in cur else set()
+        miss = [e for e in s["entries"] if e["cidr"] not in have]
+        if n not in cur:
+            rows.append((n, "missing set", miss, s))
+        elif miss:
+            rows.append((n, "missing entries", miss, s))
+    if not rows:
+        return
+    print(f"\n--- {label}: IPSets ---")
+    for i, (n, why, ents, _) in enumerate(rows, 1):
+        cidrs = ", ".join(("!" if e.get("nomatch") else "") + e["cidr"] for e in ents[:6])
+        more = f" ... (+{len(ents) - 6})" if len(ents) > 6 else ""
+        print(f"  {i:>3}  {'MSL ' if MSL_IPSET_RE.match(n) else ''}{n:<24} {why:<16} {cidrs}{more}")
+    own = [i for i, row in enumerate(rows, 1) if not MSL_IPSET_RE.match(row[0])]
+    if len(own) < len(rows):
+        print("  ( MSL : managed by MSL Setup. The new version made it with its own entries; 'a' leaves it out )")
+    if any(len(row[2]) >= 1000 for row in rows):
+        print("  ( large IPSets are slow: about 20-30 minutes for 3500 entries )")
+    for i in parse_selection(ask("restore which? (e.g. 1 3-5, a=all, empty=skip): "),
+                             range(1, len(rows) + 1), own):
+        n, why, ents, s = rows[i - 1]
+        if why == "missing set":
+            try:
+                pvesh("create", f"{api}/ipset", name=n, comment=s.get("comment") or None)
+            except RuntimeError as ex:
+                print(f"  failed {n}: {short(ex)}")
+                continue
+        t0, failed = time.time(), 0
+        for k, e in enumerate(ents, 1):
+            try:
+                pvesh("create", f"{api}/ipset/{n}", cidr=e["cidr"],
+                      comment=e.get("comment") or None, nomatch=1 if e.get("nomatch") else None)
+            except RuntimeError as ex:
+                failed += 1
+                print(f"    failed {e['cidr']}: {short(ex)}")
+            if k % 100 == 0:
+                el = time.time() - t0
+                print(f"    {n}: {k}/{len(ents)}  elapsed {el:.0f}s  eta {el / k * (len(ents) - k):.0f}s", flush=True)
+        print(f"  + ipset {n} ({len(ents) - failed} entries" + (f", {failed} failed)" if failed else ")"))
+
+
+def move_rule(rules_api, src, dst):
+    """Move a rule so that it ends at dst. The API inserts before the rule
+    that is at moveto now, so moving down needs one more."""
+    if src != dst:
+        pvesh("set", f"{rules_api}/{src}", moveto=dst + 1 if dst > src else dst)
+
+
+def insert_rule(rules_api, r, pos):
+    """Add a rule at pos. The API ignores pos and always adds at the top, so
+    the rule is added disabled, moved, and enabled only at its place."""
+    params = {f: r[f] for f in RULE_FIELDS if f != "enable" and r.get(f) not in (None, "")}
+    pvesh("create", rules_api, enable=0, **params)
+    try:
+        move_rule(rules_api, 0, pos)
+        at = {int(x["pos"]): x for x in pget(rules_api) or []}.get(pos)
+        if at is None or rule_body(at) != rule_body(r) or rule_enabled(at):
+            raise RuntimeError("the rule is not where it should be (were the rules changed meanwhile?)")
+        if rule_enabled(r):
+            pvesh("set", f"{rules_api}/{pos}", enable=1)
+    except RuntimeError as ex:
+        raise RuntimeError(f"{ex}\n  The rule was added DISABLED (see the list). "
+                           "Place and enable it in the GUI, or delete it.") from ex
+
+
+def edit_rules(label, rules_api, saved_rules):
+    """Interactive loop: one command at a time, then show both lists again."""
+    added = set()
+    while True:
+        current = pget(rules_api) or []
+        print_rules(label, saved_rules, current)
+        print_current(label, current, added)
+        print("\ncommands:  <old-pos> [to <now-pos>]   add one saved rule (default: at the end)"
+              "\n           m <now-pos> <new-pos>      move a rule of now"
+              "\n           empty / q                  done with this scope")
+        line = ask("> ").lower()
+        if line in ("", "q"):
+            return
+        try:
+            m = re.fullmatch(r"m\s+(\d+)\s+(\d+)", line)
+            if m:
+                src, dst = int(m.group(1)), int(m.group(2))
+                if max(src, dst) >= len(current):
+                    print(f"  no such position (0-{len(current) - 1})")
+                    continue
+                move_rule(rules_api, src, dst)
+                print(f"  moved {src} -> {dst}")
+                continue
+            m = re.fullmatch(r"(\d+)(?:\s+(?:to\s+)?(\d+))?", line)
+            if not m:
+                print("  ?")
+                continue
+            orig = int(m.group(1))
+            r = next((x for x in saved_rules if int(x.get("pos", 0)) == orig), None)
+            if r is None:
+                print(f"  no saved rule at {orig}")
+                continue
+            pos = int(m.group(2)) if m.group(2) else len(current)
+            if pos > len(current):
+                print(f"  no such position (0-{len(current)})")
+                continue
+            if rule_body(r) in {rule_body(x) for x in current} \
+                    and not confirm("  this rule exists now (maybe enabled/disabled differs). Add it anyway?"):
+                continue
+            insert_rule(rules_api, r, pos)
+            added.add(rule_key(r))
+            print(f"  + added old {orig} at {pos}: {rule_str(r)}")
+        except RuntimeError as ex:
+            print(f"  failed: {ex}")
+
+
+def cmd_fw_restore(a):
+    saved = load(latest_dir(a.dir), "firewall.json")
+    check_scope(saved, a.scope)
+    print("Order: aliases -> IPSets -> security groups -> rules.")
+
+    here = []
+    for label, api, s in scopes(saved, a.scope):
+        if api is None:
+            if s["rules"] or s.get("ipsets") or s.get("aliases"):
+                print(f"\n{label}: does not exist now - skipped")
+            continue
+        here.append((label, api, s))
+        if s.get("aliases"):
+            restore_aliases(label, api, s)
+        if s.get("ipsets"):
+            restore_ipsets(label, api, s)
+
+    names, old, now = group_names(saved, a.scope)
+    for n in names:
+        if n not in old:
+            continue
+        if n not in now:
+            if not confirm(f"\nsecurity group '{n}' is missing. Create it again?"):
+                continue
+            pvesh("create", "/cluster/firewall/groups", group=n, comment=old[n].get("comment") or None)
+        elif not confirm(f"\ngroup:{n}: {len(old[n]['rules'])} saved rules. Work on it?"):
+            continue
+        edit_rules(f"group:{n}", f"/cluster/firewall/groups/{n}", old[n]["rules"])
+
+    for label, api, s in here:
+        if s["rules"] and confirm(f"\n{label}: {len(s['rules'])} saved rules. Work on it?"):
+            edit_rules(label, f"{api}/rules", s["rules"])
+
+
+# ---------------------------------------------------------------- net-diff
+
+def comparable(key, text):
+    """The lines worth comparing: without what is made anew on every install
+    (VRRP password, SDN version, link-local addresses), and without secrets."""
+    lines = text.splitlines()
+    if key == "keepalived":
+        lines = [re.sub(r"(auth_pass\s+)\S+", r"\1(hidden)", x) for x in lines]
+    elif key == "interfaces_d":
+        lines = [x for x in lines if not x.startswith("#version:")]
+    elif key in ("route4", "route6"):
+        # The kernel lists routes in the order the interfaces came up
+        lines = sorted(x for x in lines if " table local " not in f"{x} " and not x.startswith("fe80::/64 "))
+    return "\n".join(lines)
+
+
+def udiff(before, now, name):
+    lines = list(difflib.unified_diff(before.splitlines(), now.splitlines(),
+                                      f"{name} (before)", f"{name} (now)", lineterm=""))
+    print("\n".join(lines) if lines else f"  {name}: no difference")
+
+
+def cmd_net_diff(a):
+    d = latest_dir(a.dir)
+    print("=== firewall options (before -> now) ===")
+    found = False
+    for label, api, s in scopes(load(d, "firewall.json"), None):
+        if api is None:
+            continue
+        before, now = s.get("options") or {}, pget(f"{api}/options") or {}
+        diffs = [(k, before.get(k), now.get(k)) for k in sorted((set(before) | set(now)) - {"digest"})
+                 if before.get(k) != now.get(k)]
+        if not diffs:
+            continue
+        found = True
+        print(f"\n[{label}]")
+        for k, b, n in diffs:
+            print(f"  {k}: {b} -> {n}")
+        args = [f"--{k} {shlex.quote(str(b))}" for k, b, _ in diffs if b is not None]
+        unset = [k for k, b, _ in diffs if b is None]
+        if unset:
+            args.append(f"--delete {','.join(unset)}")
+        print(f"  to go back: pvesh set {api}/options {' '.join(args)}")
+    if not found:
+        print("  no difference")
+
+    for n, rec in load(d, "network.json").items():
+        print(f"\n=== {n} ===")
+        try:
+            now = node_network(n)
+        except RuntimeError as ex:
+            print(f"  skipped: {ex}")
+            continue
+        for key, _ in NET_COMMANDS:
+            udiff(comparable(key, rec.get(key, "")), comparable(key, now[key]), key)
+
+
+# ------------------------------------------------------------------- main
+
+def main():
+    p = argparse.ArgumentParser(prog="mslmigrate", description="MSL migration helper (beta): upgrade MSL Setup "
+                                                               "by uninstall + reinstall")
+    p.add_argument("--dir", help=f"snapshot directory (default: {BASE_DIR}/latest)")
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    e = sub.add_parser("export", help="save a snapshot and move the tenant guests to temporary bridges")
+    e.add_argument("--vnet-prefix", default="vnetpj", help="VNet names of the tenants (default: vnetpj)")
+    e.add_argument("--exclude-vnet", action="append", default=[], metavar="VNET",
+                   help="VNet to leave alone (repeatable), e.g. one you made yourself")
+    e.add_argument("--timeout", type=int, default=180, help="seconds to wait for the shutdown (default: 180)")
+    e.add_argument("--dry-run", action="store_true", help="save the snapshot only")
+    e.add_argument("--resume", action="store_true", help="continue after guests were stopped by hand")
+
+    r = sub.add_parser("restore-nics", help="put the original NICs back (also cancels an export)")
+    r.add_argument("--no-start", action="store_true", help="do not start the guests that were running")
+
+    for name, text in (("fw-show", "compare the saved firewall rules with the rules now"),
+                       ("fw-restore", "put back aliases, IPSets, security groups and rules")):
+        s = sub.add_parser(name, help=text)
+        s.add_argument("--scope", help="only this one: cluster, node:NAME, guest:VMID or group:NAME")
+
+    sub.add_parser("net-diff", help="compare firewall options, interfaces, routes and keepalived")
+
+    a = p.parse_args()
+    if os.geteuid() != 0:
+        die("run as root")
+    if shutil.which("pvesh") is None:
+        die("pvesh not found (run on a Proxmox VE node)")
+    os.umask(0o077)
+    try:
+        {"export": cmd_resume if getattr(a, "resume", False) else cmd_export,
+         "restore-nics": cmd_restore_nics, "fw-show": cmd_fw_show,
+         "fw-restore": cmd_fw_restore, "net-diff": cmd_net_diff}[a.cmd](a)
+    except (RuntimeError, OSError) as ex:
+        die(str(ex))
+    except KeyboardInterrupt:
+        die("interrupted (the state is kept; run the same command, or 'export --resume', again)")
+
+
+if __name__ == "__main__":
+    main()

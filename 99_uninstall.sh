@@ -11,9 +11,8 @@
 # Main functions/commands used:
 #   - 0301_setupSelfCarePortal.sh --restore: Remove RBAC (Corporate edition only)
 #   - 0201_createPritunlVM.sh --destroy: Remove Pritunl VM
-#   - 0211_createNetBirdCT.sh --destroy --no-data-backup: Remove the NetBird CT
-#     (VPN_TYPE=netbird) without saving its data; nb_cert_backup/ and
-#     nb_data_backup/ are removed after it
+#   - 0211_createNetBirdCT.sh --destroy: Save the NetBird data to
+#     nb_data_backup/ and remove the CT (VPN_TYPE=netbird)
 #   - 0103_clusterSetup.sh --restore: Remove cluster (keepalived/VXLAN peers) setup
 #   - 0102_setupNetwork.sh --restore: Restore network configuration, remove msldhcp
 #   - remove_network_diagram: Remove the SVG and node notes block created by 00
@@ -31,6 +30,9 @@
 #   - Requires user confirmation before proceeding (default: No)
 #   - Destroys Pritunl VM first, then restores network configuration
 #   - Logs all operations for audit trail
+#   - nb_data_backup/ and nb_cert_backup/ are kept (a later install with the
+#     same settings restores them); where they are and how to delete them is
+#     shown at the end (REVIEW_NOTES F-64)
 ################################################################################
 
 set -euo pipefail
@@ -119,6 +121,8 @@ else
 fi
 source lib/router_prompt.sh
 
+msl_show_version
+
 # Refuse an install of an older version before asking (no backward
 # compatibility: it must be uninstalled with the version used for it)
 msl_require_current_install
@@ -138,6 +142,36 @@ fi
 # ============================================================================
 
 setup_logging "99_uninstall"
+
+################################################################################
+# Function: netbird_backup_dirs
+# Description: Print the directories with the saved NetBird data (0211) and
+#              certificate (0212) that exist, one per line
+################################################################################
+netbird_backup_dirs() {
+    local dir
+    for dir in "$MSL_NB_DATA_BACKUP_DIR" "${SCRIPT_DIR}/nb_cert_backup"; do
+        [[ -d "$dir" ]] && echo "$dir"
+    done
+    return 0
+}
+
+################################################################################
+# Function: print_netbird_backups
+# Description: Where the kept NetBird backups are, that they hold secrets, and
+#              how to delete them (nothing if there are none). The user deletes
+#              them or the installation directory (REVIEW_NOTES F-64).
+################################################################################
+print_netbird_backups() {
+    local -a dirs
+    mapfile -t dirs < <(netbird_backup_dirs)
+    (( ${#dirs[@]} > 0 )) || return 0
+    echo "$MSG_UNINSTALL_NB_KEPT"
+    printf '  %s/\n' "${dirs[@]}"
+    msg_printf UNINSTALL_NB_DELETE "$(printf ' %q' "${dirs[@]}")" "$(printf ' %q' "$SCRIPT_DIR")"
+    echo ""
+    log_info "Kept NetBird backups: ${dirs[*]}"
+}
 
 # ============================================================================
 # Main Execution
@@ -170,6 +204,10 @@ echo "$MSG_UNINSTALL_ITEM3"
 echo "$MSG_UNINSTALL_ITEM4"
 echo ""
 echo "$MSG_UNINSTALL_KEPT"
+echo "$MSG_UNINSTALL_KEPT_HOOK"
+if [[ "$VPN_SERVER_TYPE" == "netbird" || -n "$(netbird_backup_dirs)" ]]; then
+    echo "$MSG_UNINSTALL_KEPT_NETBIRD"
+fi
 echo ""
 
 # Confirmation prompt
@@ -240,8 +278,8 @@ case "$VPN_SERVER_TYPE" in
             echo "$MSG_UNINSTALL_FAILED"
             die "Required script not found: 0211_createNetBirdCT.sh"
         fi
-        # The data is not saved: nb_data_backup/ is removed below
-        if ! bash 0211_createNetBirdCT.sh "$MSL_LANG" --destroy --no-data-backup; then
+        # Saves the NetBird data first; stops without removing the CT on an error
+        if ! bash 0211_createNetBirdCT.sh "$MSL_LANG" --destroy; then
             log_error "Failed to destroy the NetBird CT"
             echo "$MSG_UNINSTALL_FAILED"
             die "CT destruction failed. Check logs for details."
@@ -250,19 +288,6 @@ case "$VPN_SERVER_TYPE" in
 esac
 
 log_info "VPN server destruction completed"
-
-# The NetBird certificate saved by 0212 (private key included; NetBird plan Q-27)
-if [[ -d "${SCRIPT_DIR}/nb_cert_backup" ]]; then
-    rm -rf -- "${SCRIPT_DIR:?}/nb_cert_backup"
-    echo "$MSG_UNINSTALL_CERT_BACKUP_REMOVED"
-    log_info "Removed ${SCRIPT_DIR}/nb_cert_backup"
-fi
-# The NetBird data saved by 0211 (secrets included; REVIEW_NOTES F-56)
-if [[ -d "$MSL_NB_DATA_BACKUP_DIR" ]]; then
-    rm -rf -- "${MSL_NB_DATA_BACKUP_DIR:?}"
-    echo "$MSG_UNINSTALL_DATA_BACKUP_REMOVED"
-    log_info "Removed ${MSL_NB_DATA_BACKUP_DIR}"
-fi
 echo ""
 
 # ============================================================================
@@ -353,5 +378,7 @@ echo "========================================="
 # The static route and port forwards on the router are no longer needed
 prompt_router_cleanup
 echo ""
+
+print_netbird_backups
 log_info "Uninstall process completed successfully"
 exit 0

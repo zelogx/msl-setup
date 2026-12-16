@@ -82,6 +82,8 @@ done
 source "$SCRIPT_DIR/lib/messages_${LANG_ARG}.sh"
 source "$SCRIPT_DIR/lib/router_prompt.sh"
 
+msl_show_version
+
 # Refuse an install or a .env of an older version before anything is changed
 # (0103 --restore below runs before 0102, so 0102's own check is too late)
 msl_require_current_install

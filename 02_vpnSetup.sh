@@ -80,6 +80,7 @@ for arg in "$@"; do
 done
 
 source "$SCRIPT_DIR/lib/messages_${LANG_ARG}.sh"
+msl_show_version
 
 ################################################################################
 # Function: destroy_vpn_server
