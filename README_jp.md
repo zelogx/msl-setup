@@ -152,7 +152,7 @@ VXLAN ゲートウェイのフェイルオーバー、VM ホッピングの防�
 - Proxmox VE 9.0+ host(s)
 - Internet router (for port forwarding VPN traffic)
 - パッケージ `jq`・`python3-urwid`（無ければ `00_configNetwork.sh` が自動でインストールします）
-- NetBird 版のみ: ドメイン（DuckDNS か、独自ドメイン）と、インターネットから NetBird の CT に届く TCP・UDP のポート（IPv4 のポートフォワード、または DS-Lite などでは IPv6）
+- NetBird 版のみ: ドメイン（DuckDNS か、独自ドメイン）と、インターネットから NetBird の CT に届く TCP・UDP のポート（IPv4 のポートフォワード、または DS-Lite などでは IPv6）→ 4.2 の『NetBird を選ぶ場合の事前準備』参照
 
 ### 4.2. VPN サーバーの選び方
 
@@ -162,7 +162,6 @@ VXLAN ゲートウェイのフェイルオーバー、VM ホッピングの防�
 |---|---|---|
 | 接続の方式 | VPN（OpenVPN / WireGuard） | ZTNA（WireGuard ベース） |
 | ルーターで転送するポート | UDP × PJ 数 × 2 | TCP 1 個 + UDP 1 個 |
-| ルーターの static route | `PJALL_CIDR` と `VPN_POOL` の 2 つ | `PJALL_CIDR` だけ |
 | DS-Lite など（IPv4 のポートフォワードができない回線） | 使えません | IPv6 で使えます（クライアントにも IPv6 が必要です） |
 | ドメインと証明書 | 不要 | ドメインが必須（DuckDNS と Cloudflare なら証明書は自動で取得・更新） |
 | 管理者の外部からのアクセス | 自分で設定 | 自動で設定（管理用の API は外に公開しない） |

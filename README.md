@@ -162,7 +162,6 @@ Choose Pritunl or NetBird in `00_configNetwork.sh`. To change it later, uninstal
 |---|---|---|
 | Connection | VPN (OpenVPN / WireGuard) | ZTNA (WireGuard-based) |
 | Ports to forward on the router | UDP × projects × 2 | 1 TCP + 1 UDP |
-| Static routes on the router | `PJALL_CIDR` and `VPN_POOL` | `PJALL_CIDR` only |
 | DS-Lite etc. (no IPv4 port forwarding) | Not supported | Works over IPv6 (clients need IPv6 too) |
 | Domain and certificate | Not needed | A domain is required (with DuckDNS or Cloudflare, the certificate is issued and renewed automatically) |
 | Remote access for administrators | Set it up yourself | Set up automatically (the management API is not exposed to the Internet) |
@@ -173,7 +172,7 @@ Choose Pritunl or NetBird in `00_configNetwork.sh`. To change it later, uninstal
 See the [Wiki](https://github.com/zelogx/msl-setup/wiki/Choosing-a-VPN-Server:-Pritunl-vs-NetBird) for a detailed comparison.
 The values to set on the router (port forwarding and static routes) are shown at the end of `01_networkSetup.sh` and `02_vpnSetup.sh`.
 
-#### Before choosing NetBird
+#### Preparing for the NetBird edition
 
 NetBird requires a domain name (if you do not have one, you can get one for free with DuckDNS).
 Prepare one of the following before running `02_vpnSetup.sh`.
