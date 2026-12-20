@@ -543,7 +543,8 @@ MSG_NB_CFG_CHECKS="Checking the NetBird setup..."
 MSG_NB_GUIDE_URL="https://www.zelogx.com/documents/operation-guide/#5-netbird-edition-operations"
 MSG_NB_CFG_NOTES="The configuration and the initial credentials (NetBird owner, SSH) are written to the notes of CT %s. The operation procedures are in the Operation guide (chapter 5): %s"
 MSG_NB_CFG_DONE="The NetBird server for %s is ready."
-MSG_NB_CFG_DONE_RESTORED="The NetBird data was restored from %s: the users and devices are as before."
+MSG_NB_CFG_DONE_RESTORED="The NetBird data was restored from %s: the users and devices are as before.
+  Open the dashboard and check that the peers, the access control policies and the setup keys are there."
 MSG_NB_CFG_DONE_NO_RESTORE="Note: the saved data in %s was not used. Running ./02_vpnSetup.sh again saves the data of this new server there (it replaces the saved data)."
 # Parts of the CT notes (lib/netbird_ct_notes_en.md); @NAME@ is replaced by 0212
 MSG_NB_NOTES_DNS_DUCKDNS='  - DuckDNS, updated by msl-duckdns-update.timer.'

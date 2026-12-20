@@ -36,7 +36,7 @@
 #   - docker:    Docker CE from the official apt repository
 #   - netbird-server: getting-started.sh (latest, non-interactive, Nginx type,
 #                bound to 127.0.0.1) in /opt/netbird, the rewrites (nb_patch.py),
-#                the Docker network pinned, the 3 log lines checked
+#                the Docker network pinned
 #   - api-init:  restart with NB_SETUP_PAT_ENABLED, nb_api_init.py, restart
 #                without it (must run before Nginx is configured)
 #   - restore-data: in place of api-init when 0212 restores the data of an
@@ -70,7 +70,9 @@
 #   - wait-ready: after the reboot: the network, Docker, the NetBird server,
 #                Nginx, the routing peer and the access guard came back by
 #                themselves
-#   - checks:    masquerade marks of the NetBird nftables for ML_CIDR only, msl-netbird-check
+#   - checks:    msl-netbird-check (REVIEW_NOTES F-73: what MSL builds is
+#                checked by the public API of NetBird (nb_api_init.py) and by
+#                results, not by the internal marks of NetBird)
 #
 # Dependencies:
 #   - Environment: NB_DOMAIN, NB_IPV4_INBOUND (yes|no), NB_TCP_PORT,
@@ -130,14 +132,22 @@ readonly NB_GS_LOG=/var/log/msl-netbird-getting-started.log
 readonly NB_GS_TIMEOUT=900
 readonly NB_NETWORK=netbird_netbird
 readonly NB_PAT_COMPOSE=msl-setup-pat.yml
-readonly NB_LOG_WAIT_SECONDS=60
+readonly NB_READY_WAIT_SECONDS=60
 # Saved data of an earlier CT (REVIEW_NOTES F-56): pushed by 0212 when it
 # restores; the routing peer part is kept for the step routing-peer
 readonly NB_RESTORE_TAR=nb-data.tar.gz
 readonly NB_RESTORE_PEER=nb-peer
 readonly NB_VOLUME=netbird_netbird_data
 readonly NB_VOLUME_PATH="var/lib/docker/volumes/${NB_VOLUME}/_data"
-readonly NB_DATABASES=(store.db idp.db events.db access_logs.db)
+# Not restored into the volume (REVIEW_NOTES F-74): the geo data, which the
+# new server downloads itself. Everything else of the saved volume replaces
+# the one of the new server. Keep the same patterns as NB_VOLUME_EXCLUDES of
+# 0211_createNetBirdCT.sh. The secrets are the 3 of config.yaml (no .env;
+# pve13, 2026-12-20)
+readonly NB_VOLUME_EXCLUDES=('geonames_*' 'GeoLite2-*')
+# Environment variables of NetBird that override the secrets of config.yaml
+# (the official documentation of the configuration files)
+readonly NB_SECRET_ENV_VARS=(NB_AUTH_SECRET NB_STORE_ENCRYPTION_KEY)
 readonly NB_INSTANCE_URL=http://127.0.0.1:8081/api/instance
 readonly NB_READY_URL=http://127.0.0.1:8081/oauth2/.well-known/openid-configuration
 readonly CERT_MIN_DAYS=30
@@ -718,45 +728,12 @@ nb_compose() {
 nb_wait_ready() {
     local waited=0
     until curl -fsS -o /dev/null "$NB_READY_URL" 2>/dev/null; do
-        if (( waited >= NB_LOG_WAIT_SECONDS )); then
+        if (( waited >= NB_READY_WAIT_SECONDS )); then
             nb_compose logs --tail=40 netbird-server || true
             fail "The NetBird server does not answer on ${NB_READY_URL}"
         fi
         sleep 2
         waited=$((waited + 2))
-    done
-}
-
-################################################################################
-# Function: nb_check_log_lines
-# Description: The 3 log lines that show the rewrites are in effect (NetBird
-#              plan 2.3 4, R-6); waits up to NB_LOG_WAIT_SECONDS, then shows
-#              the related log lines and stops
-################################################################################
-nb_check_log_lines() {
-    local want=("Exposed address: https://${NB_DOMAIN}:${NB_TCP_PORT}"
-                "Exposed address: rels://${NB_DOMAIN}:${NB_TCP_PORT}"
-                "STUN: disabled")
-    local waited=0 logs line missing
-    while true; do
-        logs="$(nb_compose logs --no-color netbird-server 2>&1 || true)"
-        missing=()
-        for line in "${want[@]}"; do
-            grep -qF -- "$line" <<<"$logs" || missing+=("$line")
-        done
-        if [[ ${#missing[@]} -eq 0 ]]; then
-            log "Log check OK: ${want[*]}"
-            return 0
-        fi
-        if (( waited >= NB_LOG_WAIT_SECONDS )); then
-            log "Log lines not found:"
-            printf '  %s\n' "${missing[@]}"
-            log "Related lines of the netbird-server log:"
-            grep -iE 'exposed address|stun|relay|error|fatal|warn' <<<"$logs" | tail -n 30 || true
-            fail "The NetBird server does not run with the rewritten configuration"
-        fi
-        sleep 5
-        waited=$((waited + 5))
     done
 }
 
@@ -781,8 +758,10 @@ nb_check_listeners() {
 # Description: Generate the NetBird server with the official getting-started.sh
 #              (latest; its size and sha256 are logged), rewrite the generated
 #              files (nb_patch.py), pin the Docker network (its gateway is the
-#              trusted proxy), start again and check the log lines, the
-#              listeners and the memory
+#              trusted proxy), start again and check that the server
+#              answers, the listeners and the memory. The log lines of
+#              NetBird are not checked (REVIEW_NOTES F-73: its wording may
+#              change); no listener on 3478 shows that STUN is off
 ################################################################################
 step_netbird_server() {
     CURRENT_STEP="netbird-server"
@@ -826,7 +805,6 @@ step_netbird_server() {
     log "Docker network pinned: ${subnet}, gateway ${gw}"
     log "Time of the containers: netbird-server $(docker exec netbird-server date '+%Z %z' 2>/dev/null || echo '?'), dashboard $(docker exec netbird-dashboard date '+%Z %z' 2>/dev/null || echo '?')"
 
-    nb_check_log_lines
     nb_wait_ready
     nb_check_listeners
     log "Memory: $(free -m | awk '/^Mem:/ {print "used " $3 " MB / " $2 " MB"}'); swap $(free -m | awk '/^Swap:/ {print "used " $3 " MB / " $2 " MB"}')"
@@ -835,40 +813,84 @@ step_netbird_server() {
 }
 
 ################################################################################
+# Function: nb_check_env_secrets
+# Description: Stop when the new server would take its secrets from
+#              environment variables (NB_SECRET_ENV_VARS, non-empty) in
+#              /opt/netbird/.env or in the environment of netbird-server
+#              (docker compose config): they override config.yaml, so the
+#              server would run with new keys and the encrypted fields of
+#              the restored data could not be read, without an error that
+#              the checks see (REVIEW_NOTES F-74). Only the names are printed
+################################################################################
+nb_check_env_secrets() {
+    local var found=() environment value
+    for var in "${NB_SECRET_ENV_VARS[@]}"; do
+        [[ -f "${NB_DIR}/.env" ]] || break
+        # Empty: nothing, only a comment, or only quotes ("" or '')
+        while IFS= read -r value; do
+            value="$(sed -E 's/^[[:space:]]*#.*$//' <<<"$value" | tr -d " \t\"'")"
+            if [[ -n "$value" ]]; then
+                found+=("${var} (${NB_DIR}/.env)")
+                break
+            fi
+        done < <(sed -nE "s/^[[:space:]]*(export[[:space:]]+)?${var}[[:space:]]*=(.*)$/\\2/p" "${NB_DIR}/.env")
+    done
+    environment="$(nb_compose config --format json 2>/dev/null \
+        | jq -r '.services["netbird-server"].environment // {} | to_entries[] | select((.value // "") != "") | .key' 2>/dev/null || true)"
+    for var in "${NB_SECRET_ENV_VARS[@]}"; do
+        grep -qx "$var" <<<"$environment" && found+=("${var} (environment of netbird-server)")
+    done
+    if [[ ${#found[@]} -gt 0 ]]; then
+        printf '  %s\n' "${found[@]}"
+        fail "The new NetBird server takes secrets from environment variables: they override config.yaml, so the restored data would not be readable. Not restored"
+    fi
+}
+
+################################################################################
 # Function: step_restore_data
 # Description: In place of api-init when 0212 restores the data of an earlier
-#              CT (REVIEW_NOTES F-56): stop the server, put the saved
-#              databases into the volume and the 3 secrets of the saved
+#              CT (REVIEW_NOTES F-56): check that the new server does not
+#              take its secrets from environment variables
+#              (nb_check_env_secrets), stop the server, replace the volume
+#              but the geo data (NB_VOLUME_EXCLUDES) with the saved one
+#              (REVIEW_NOTES F-74), put the 3 secrets of the saved
 #              config.yaml into the new one (nb_restore_secrets.py), start it
-#              again (new containers: the log lines are the ones of this
-#              start) and check that it runs with the data (setup_required
-#              false). The routing peer (/var/lib/netbird) is kept for the
+#              again and check that it runs with the data (setup_required
+#              false). A saved /opt/netbird/.env is not restored (a
+#              warning). The routing peer (/var/lib/netbird) is kept for the
 #              step routing-peer. MSL_NB_RESTORE_FORCE_FAIL=1 fails at the end
 #              (test of the failure; not documented).
 ################################################################################
 step_restore_data() {
     CURRENT_STEP="restore-data"
     require_env NB_DOMAIN NB_TCP_PORT
-    local tarball="${INSTALL_DIR}/${NB_RESTORE_TAR}" tmp vol db f answer
+    local tarball="${INSTALL_DIR}/${NB_RESTORE_TAR}" tmp vol f answer
+    local -a keep=()
     [[ -s "$tarball" ]] || fail "${tarball} is missing (pushed by 0212)"
     [[ -f "${NB_DIR}/docker-compose.override.yml" ]] || fail "Run the step netbird-server first"
+    nb_check_env_secrets
     tmp="$(mktemp -d /root/msl-nb-restore.XXXXXX)"
     tar -xzf "$tarball" -C "$tmp" --no-same-owner || fail "Cannot extract ${tarball}"
     [[ -s "${tmp}/${NB_VOLUME_PATH}/store.db" ]] || fail "No store.db in the saved data"
     [[ -s "${tmp}/opt/netbird/config.yaml" ]] || fail "No config.yaml in the saved data"
     [[ -d "${tmp}/var/lib/netbird" ]] || fail "No routing peer (var/lib/netbird) in the saved data"
     vol="$(docker volume inspect "$NB_VOLUME" --format '{{.Mountpoint}}')" || fail "Docker volume ${NB_VOLUME} not found"
+    for f in "${NB_VOLUME_EXCLUDES[@]}"; do
+        keep+=(! -name "$f")
+    done
+    # The secrets are taken from config.yaml only (nb_restore_secrets.py)
+    if [[ -f "${tmp}/opt/netbird/.env" ]]; then
+        log "WARNING: the saved data has /opt/netbird/.env; it is not restored (it stays in nb_data_backup/ on the host)"
+    fi
 
     log "Stopping NetBird to put the saved data in place..."
     nb_compose stop >/dev/null 2>&1 || fail "docker compose stop failed"
-    for db in "${NB_DATABASES[@]}"; do
-        rm -f "${vol}/${db}" "${vol}/${db}-wal" "${vol}/${db}-shm"
-    done
-    for f in "${tmp}/${NB_VOLUME_PATH}/"*.db*; do
-        [[ -e "$f" ]] || continue
-        install -m 0644 "$f" "${vol}/$(basename "$f")"
-    done
-    log "Databases restored: $(cd "$vol" && ls ./*.db* | sed 's|^\./||' | grep -v '^geonames' | tr '\n' ' ')"
+    # The whole volume but the geo data of the new server (F-74): the saved
+    # data of v2.3.2 and earlier has the databases only, the result is the same
+    find "$vol" -mindepth 1 -maxdepth 1 "${keep[@]}" -exec rm -rf {} + || fail "Cannot empty the volume ${vol}"
+    find "${tmp}/${NB_VOLUME_PATH}" -mindepth 1 -maxdepth 1 "${keep[@]}" -exec cp -a -t "$vol" {} + \
+        || fail "Cannot copy the saved volume into ${vol}"
+    log "Volume restored: $(find "$vol" -mindepth 1 -maxdepth 1 "${keep[@]}" -printf '%f ')(the geo data of the new server kept)"
     python3 "${INSTALL_DIR}/nb_restore_secrets.py" --old "${tmp}/opt/netbird/config.yaml" --new "${NB_DIR}/config.yaml" \
         || fail "Putting the saved secrets into ${NB_DIR}/config.yaml failed"
     rm -rf "${INSTALL_DIR:?}/${NB_RESTORE_PEER}" "${INSTALL_DIR:?}/${NB_RESTORE_GUARD}" "${INSTALL_DIR:?}/${NB_RESTORE_HISTORY}"
@@ -888,7 +910,6 @@ step_restore_data() {
 
     log "Starting NetBird with the restored data..."
     nb_compose up -d --force-recreate >/dev/null 2>&1 || { nb_compose up -d --force-recreate; fail "docker compose up failed"; }
-    nb_check_log_lines
     nb_wait_ready
     nb_check_listeners
     answer="$(curl -fsS --max-time 10 "$NB_INSTANCE_URL" 2>/dev/null || true)"
@@ -1195,14 +1216,17 @@ ADMINS
 #              install.sh (latest; size and sha256 logged), netbird up with
 #              the one-off setup key from a file (not on the command line) and
 #              the WireGuard port NB_UDP_PORT; waits until Management and
-#              Signal are Connected and the NetBird IP is in VPN_POOL. The
-#              key file is removed afterwards (the key is used up).
+#              Signal are Connected and, for a new peer, the NetBird IP is
+#              in VPN_POOL (the network range set by nb_api_init.py). The
+#              key file is removed afterwards (the key is used up). A
+#              restored peer keeps the settings of the earlier CT: its
+#              address is only logged (REVIEW_NOTES F-73)
 ################################################################################
 step_routing_peer() {
     CURRENT_STEP="routing-peer"
     require_env NB_DOMAIN NB_TCP_PORT
     local udp_port vpn_pool key="${CONF_DIR:?}/routing-peer.setupkey" script status ip waited=0
-    local saved="${INSTALL_DIR}/${NB_RESTORE_PEER}"
+    local saved="${INSTALL_DIR}/${NB_RESTORE_PEER}" restored=false
     udp_port="$(env_val NB_UDP_PORT)"
     vpn_pool="$(env_val VPN_POOL)"
     script="${INSTALL_DIR}/netbird-install.sh"
@@ -1224,6 +1248,7 @@ step_routing_peer() {
     netbird service start >/dev/null 2>&1 || true
 
     if [[ -d "$saved" ]]; then
+        restored=true
         log "Restoring the routing peer of the saved data (the same peer and WireGuard key)..."
         netbird service stop >/dev/null 2>&1 || true
         rm -rf /var/lib/netbird
@@ -1252,10 +1277,14 @@ step_routing_peer() {
     done
     grep -E '^(Management|Signal|Relays|NetBird IP|Interface type):' <<<"$status" | sed 's/^/  /'
     ip="$(sed -n 's|^NetBird IP: \([0-9.]*\)/.*|\1|p' <<<"$status" | head -n 1)"
+    systemctl is-enabled netbird >/dev/null 2>&1 || fail "The netbird service is not enabled (it must start with the CT)"
+    if [[ "$restored" == true ]]; then
+        log "Routing peer connected: NetBird IP ${ip:-unknown} (the saved peer restored; its settings are not checked)"
+        return 0
+    fi
     python3 -c 'import ipaddress, sys; sys.exit(0 if ipaddress.ip_address(sys.argv[1]) in ipaddress.ip_network(sys.argv[2]) else 1)' \
         "${ip:-0.0.0.0}" "$vpn_pool" || fail "NetBird IP '${ip}' is not in VPN_POOL ${vpn_pool}"
-    systemctl is-enabled netbird >/dev/null 2>&1 || fail "The netbird service is not enabled (it must start with the CT)"
-    log "Routing peer connected: NetBird IP ${ip} (in ${vpn_pool}); setup key file removed (or the saved peer restored)"
+    log "Routing peer connected: NetBird IP ${ip} (in ${vpn_pool}); setup key file removed"
 }
 
 ################################################################################
@@ -1451,31 +1480,14 @@ step_wait_ready() {
 
 ################################################################################
 # Function: step_checks
-# Description: Masquerade only for MSL Admin LAN (REVIEW_NOTES F-39): every
-#              masquerade mark (0x0001bd2x) of the prerouting chain of NetBird
-#              is for ML_CIDR, and the mark of wt0 -> ML_CIDR is there. The
-#              tenant networks are pure routing (only 0x0001bd10 for them).
-#              Then msl-netbird-check (the private management plane)
+# Description: msl-netbird-check (the private management plane, the access
+#              guard). The masquerade of the networks is not checked here:
+#              for a new server nb_api_init.py reads them back through the
+#              API; restored data keeps the settings of the earlier CT. The
+#              nftables rules of NetBird are internal (REVIEW_NOTES F-73)
 ################################################################################
 step_checks() {
     CURRENT_STEP="checks"
-    local chain masq ml_cidr i
-    ml_cidr="$(env_val ML_CIDR)"
-    # The rules follow the network map of the routing peer: wait for them
-    for i in $(seq 1 15); do
-        chain="$(nft list chain ip netbird netbird-mangle-prerouting 2>/dev/null || true)"
-        masq="$(grep -E 'mark set 0x0001bd2[0-9a-f]' <<<"$chain" || true)"
-        grep -qE "iifname \"wt0\" .*ip daddr ${ml_cidr//./\\.} .*mark set 0x0001bd2" <<<"$masq" && break
-        sleep 2
-    done
-    [[ -n "$chain" ]] || fail "nftables chain ip netbird netbird-mangle-prerouting not found (NetBird changed its rules?)"
-    if [[ -n "$masq" ]] && grep -vqF " ${ml_cidr} " <<<"$masq"; then
-        sed 's/^/  /' <<<"$masq"
-        fail "NetBird marks traffic for masquerade other than ${ml_cidr} (only MSL Admin LAN may use masquerade)"
-    fi
-    grep -qE "iifname \"wt0\" .*ip daddr ${ml_cidr//./\\.} .*mark set 0x0001bd2" <<<"$masq" \
-        || fail "No masquerade mark for wt0 -> ${ml_cidr} (MSL Admin LAN must use masquerade)"
-    log "Masquerade marks in netbird-mangle-prerouting: ${ml_cidr} only"
     "$NB_CHECK_BIN" || fail "msl-netbird-check found a problem (see above)"
 }
 

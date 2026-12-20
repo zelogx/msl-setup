@@ -884,8 +884,7 @@ log_info "Rebooting CT ${CTID}"
 pct reboot "$CTID" --timeout 120 >>"$LOG_FILE" 2>&1 || die "Failed to reboot CT ${CTID}"
 run_ct_step wait-ready
 
-# 11. Checks: masquerade for the MainLAN only, msl-netbird-check (with the
-#    access guard)
+# 11. Checks: msl-netbird-check (with the access guard)
 echo "$MSG_NB_CFG_CHECKS"
 run_ct_step checks
 

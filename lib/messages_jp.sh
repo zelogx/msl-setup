@@ -543,7 +543,8 @@ MSG_NB_CFG_CHECKS="NetBird の設定を確認しています..."
 MSG_NB_GUIDE_URL="https://www.zelogx.com/ja/documents/operation-guide/#5-netbird-%E7%89%88%E3%81%AE%E9%81%8B%E7%94%A8"
 MSG_NB_CFG_NOTES="構成と初期のクレデンシャル（NetBird の owner、SSH）を CT %s の notes に書きました。運用の手順は運用ガイド（5 章）にあります: %s"
 MSG_NB_CFG_DONE="%s の NetBird のサーバーの準備ができました。"
-MSG_NB_CFG_DONE_RESTORED="NetBird のデータを %s から戻しました。利用者と端末は以前のままです。"
+MSG_NB_CFG_DONE_RESTORED="NetBird のデータを %s から戻しました。利用者と端末は以前のままです。
+  ダッシュボードを開いて、ピア・アクセス制御のポリシー・セットアップキーがあることを確かめてください。"
 MSG_NB_CFG_DONE_NO_RESTORE="注意: %s の退避は使っていません。もう一度 ./02_vpnSetup.sh を実行すると、この新しいサーバーのデータでその退避を置き換えます。"
 # CT の notes の部品（lib/netbird_ct_notes_jp.md）。@NAME@ は 0212 が置き換える
 MSG_NB_NOTES_DNS_DUCKDNS='  - DuckDNS。msl-duckdns-update.timer で更新します。'

@@ -19,9 +19,10 @@
 #                   --outdated). Last line: PENDING=<count>
 #   - cmd_apply:    apt-get full-upgrade / autoremove / clean, pip install -U
 #                   of certbot and its plugin, docker compose pull / up -d
-#   - cmd_verify:   NetBird works: Docker, the NetBird server answers, the 3
-#                   log lines, Nginx with the dashboard (200), the routing
-#                   peer Connected (waits up to the given seconds)
+#   - cmd_verify:   NetBird works: Docker, the NetBird server answers, the
+#                   dashboard and the server listen on 127.0.0.1:8080 / 8081,
+#                   Nginx with the dashboard (200), the routing peer
+#                   Connected (waits up to the given seconds)
 #   - cmd_versions: the versions (images, NetBird client, Docker, Nginx, OS,
 #                   certbot)
 #   - cmd_prune:    docker image prune -f (the images replaced by the update)
@@ -228,26 +229,24 @@ cmd_apply() {
 ################################################################################
 # Function: cmd_verify
 # Description: NetBird works (waits up to the given seconds, default 180):
-#              Docker, the NetBird server answers, the 3 log lines (the
-#              rewrites of nb_patch.py are in effect), Nginx and the dashboard
+#              Docker, the NetBird server answers, the listeners of the
+#              dashboard and the server (127.0.0.1:8080 / 8081), Nginx and the
+#              dashboard
 #              (200 through Nginx), the routing peer Connected. Prints what is
 #              missing and exits 1 when the time is over.
 ################################################################################
 cmd_verify() {
     load_env
-    local max="${1:-180}" waited=0 missing logs line status
-    local want=("Exposed address: https://${NB_DOMAIN}:${NB_TCP_PORT}"
-                "Exposed address: rels://${NB_DOMAIN}:${NB_TCP_PORT}"
-                "STUN: disabled")
+    local max="${1:-180}" waited=0 missing listeners status
     [[ "$max" =~ ^[0-9]+$ ]] || fail "verify: seconds must be a number"
     while true; do
         missing=()
         systemctl is-active -q docker || missing+=("Docker")
         curl -fsS -o /dev/null --max-time 5 "$NB_READY_URL" 2>/dev/null || missing+=("NetBird server")
-        logs="$(nb_compose logs --no-color netbird-server 2>&1 || true)"
-        for line in "${want[@]}"; do
-            grep -qF -- "$line" <<<"$logs" || missing+=("log line '${line}'")
-        done
+        # Not the log lines of NetBird: their wording may change (REVIEW_NOTES F-73)
+        listeners="$(ss -Hlnt '( sport = :8080 or sport = :8081 )' | awk '{print $4}')"
+        grep -qx '127.0.0.1:8080' <<<"$listeners" || missing+=("listener 127.0.0.1:8080 (dashboard)")
+        grep -qx '127.0.0.1:8081' <<<"$listeners" || missing+=("listener 127.0.0.1:8081 (server)")
         systemctl is-active -q nginx || missing+=("Nginx")
         [[ "$(curl -sS -o /dev/null -w '%{http_code}' --max-time 5 \
             --resolve "${NB_DOMAIN}:${NB_TCP_PORT}:127.0.0.1" "https://${NB_DOMAIN}:${NB_TCP_PORT}/" 2>/dev/null || true)" == "200" ]] \
@@ -257,7 +256,7 @@ cmd_verify() {
             || missing+=("routing peer")
         [[ "${MSL_NB_UPDATE_FORCE_FAIL:-}" == "1" ]] && missing+=("forced failure (MSL_NB_UPDATE_FORCE_FAIL=1)")
         if [[ ${#missing[@]} -eq 0 ]]; then
-            log "NetBird works: Docker, the NetBird server, the log lines, Nginx, the dashboard and the routing peer"
+            log "NetBird works: Docker, the NetBird server, its listeners, Nginx, the dashboard and the routing peer"
             return 0
         fi
         if (( waited >= max )); then

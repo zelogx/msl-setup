@@ -88,7 +88,17 @@ readonly CT_INSTALL_DIR="/root/msl-install"
 readonly PROBE_CLIENT="${SCRIPT_DIR}/lib/msl_probe.py"
 # In the root file system of the NetBird CT (REVIEW_NOTES F-56)
 readonly NB_VOLUME_DIR="var/lib/docker/volumes/netbird_netbird_data/_data"
-readonly NB_DATABASES=(store.db idp.db events.db access_logs.db)
+# Not saved from the volume (REVIEW_NOTES F-74): the geo data, which the
+# NetBird server downloads itself. Everything else of the volume is saved
+# (the databases and any file NetBird may add). The secrets are the 3 of
+# config.yaml (no .env; pve13, 2026-12-20). Keep the same patterns as
+# NB_VOLUME_EXCLUDES of lib/netbird_ct/ct_install.sh
+readonly NB_VOLUME_EXCLUDES=('geonames_*' 'GeoLite2-*')
+# The server in the CT: /opt/netbird (docker compose). Its .env is saved if
+# there is one (F-74: NetBird may pass its secrets there)
+readonly NB_SERVER_DIR="opt/netbird"
+# Stopping NetBird in the CT before pct stop (F-74), in seconds
+readonly NB_STOP_TIMEOUT=90
 readonly NB_CONF_DIR="etc/msl-netbird"
 # The counts of the access guard (REVIEW_NOTES F-71)
 readonly NB_GUARD_HISTORY="var/lib/msl-netbird/guard/history.tsv"
@@ -174,8 +184,10 @@ nb_data_meta() {
 # Function: save_nb_data
 # Description: Save the NetBird data of the mounted root file system ($2) of
 #              the CT ($1) to nb_data_backup/<domain>/ (data.tar.gz: the
-#              databases of the volume, /opt/netbird/config.yaml, the
-#              routing peer /var/lib/netbird, the allowed countries of the
+#              volume of the server without the geo data
+#              (NB_VOLUME_EXCLUDES; REVIEW_NOTES F-74),
+#              /opt/netbird/config.yaml and .env (if any), the routing
+#              peer /var/lib/netbird, the allowed countries of the
 #              access guard /etc/msl-netbird/guard.conf and its counts
 #              /var/lib/msl-netbird/guard/history.tsv; meta.env; owner.env), each
 #              written to a temporary file first. Sets NB_DATA_RESULT:
@@ -187,8 +199,8 @@ nb_data_meta() {
 #   - nb_data_meta, nb_owner_from_notes, tar
 ################################################################################
 save_nb_data() {
-    local ctid="$1" root="$2" meta domain dir db f owner
-    local -a files=()
+    local ctid="$1" root="$2" meta domain dir f owner volume
+    local -a files=() excludes=() find_excludes=()
     NB_DATA_RESULT=none
     [[ -s "${root}/${NB_VOLUME_DIR}/store.db" ]] || return 0
     # Made by this version: build.env at the start of 0212, setup.done at its end
@@ -202,14 +214,19 @@ save_nb_data() {
         NB_DATA_RESULT=incomplete
         return 0
     fi
-    for db in "${NB_DATABASES[@]}"; do
-        for f in "$db" "${db}-wal" "${db}-shm"; do
-            [[ -e "${root}/${NB_VOLUME_DIR}/${f}" ]] && files+=("${NB_VOLUME_DIR}/${f}")
-        done
+    # The whole volume but the geo data (F-74): a file NetBird adds is saved too
+    files+=("$NB_VOLUME_DIR")
+    for f in "${NB_VOLUME_EXCLUDES[@]}"; do
+        excludes+=("--exclude=${NB_VOLUME_DIR}/${f}")
+        find_excludes+=(! -name "$f")
     done
-    [[ -s "${root}/opt/netbird/config.yaml" ]] || { log_error "No opt/netbird/config.yaml in CT ${ctid}"; return 1; }
+    volume="$(find "${root}/${NB_VOLUME_DIR}" -mindepth 1 -maxdepth 1 "${find_excludes[@]}" -printf '%f ' 2>/dev/null)"
+    [[ -s "${root}/${NB_SERVER_DIR}/config.yaml" ]] || { log_error "No ${NB_SERVER_DIR}/config.yaml in CT ${ctid}"; return 1; }
     [[ -d "${root}/var/lib/netbird" ]] || { log_error "No var/lib/netbird (routing peer) in CT ${ctid}"; return 1; }
-    files+=(opt/netbird/config.yaml var/lib/netbird)
+    files+=("${NB_SERVER_DIR}/config.yaml" var/lib/netbird)
+    # NetBird may pass its secrets in .env (F-74): without it the saved
+    # databases could not be read
+    [[ -f "${root}/${NB_SERVER_DIR}/.env" ]] && files+=("${NB_SERVER_DIR}/.env")
     # The allowed countries of the access guard (v2.2.1 and later; REVIEW_NOTES F-45)
     [[ -s "${root}/${NB_CONF_DIR}/guard.conf" ]] && files+=("${NB_CONF_DIR}/guard.conf")
     # The counts of the access guard (REVIEW_NOTES F-71)
@@ -219,13 +236,13 @@ save_nb_data() {
     (umask 077 && mkdir -p "$dir") || return 1
     chmod 0700 "$MSL_NB_DATA_BACKUP_DIR" "$dir" || return 1
     (umask 077
-        tar -C "$root" --owner=0 --group=0 --numeric-owner -czf "${dir}/data.tar.gz.new" "${files[@]}" \
+        tar -C "$root" --owner=0 --group=0 --numeric-owner "${excludes[@]}" -czf "${dir}/data.tar.gz.new" "${files[@]}" \
         && printf '%s\n' "$meta" > "${dir}/meta.env.new" \
         && if [[ -n "$owner" ]]; then printf '%s\n' "$owner"; fi > "${dir}/owner.env.new") >>"$LOG_FILE" 2>&1 || return 1
     mv -f "${dir}/data.tar.gz.new" "${dir}/data.tar.gz" \
         && mv -f "${dir}/meta.env.new" "${dir}/meta.env" \
         && mv -f "${dir}/owner.env.new" "${dir}/owner.env" || return 1
-    log_info "NetBird data of CT ${ctid} saved to ${dir}: ${files[*]} ($(du -h "${dir}/data.tar.gz" | cut -f1)); owner from the notes: $([[ -n "$owner" ]] && echo yes || echo no)"
+    log_info "NetBird data of CT ${ctid} saved to ${dir}: ${files[*]} (in the volume: ${volume:-nothing}; not the geo data) ($(du -h "${dir}/data.tar.gz" | cut -f1)); owner from the notes: $([[ -n "$owner" ]] && echo yes || echo no)"
     NB_DATA_RESULT="saved:${dir}"
 }
 
@@ -273,8 +290,35 @@ backup_netbird_data() {
 }
 
 ################################################################################
+# Function: stop_netbird_in_ct
+# Description: Stop the NetBird server (docker compose stop in /opt/netbird)
+#              and the routing peer (netbird service stop) in the running CT
+#              ($1) before pct stop, so that the data is saved closed as in
+#              the official backup of NetBird (REVIEW_NOTES F-74). Each has a
+#              time limit (NB_STOP_TIMEOUT); a failure or the time limit is a
+#              warning only: pct stop follows anyway
+#
+# Main commands/functions used:
+#   - timeout, pct exec, docker compose stop, netbird service stop
+################################################################################
+stop_netbird_in_ct() {
+    local ctid="$1"
+    if timeout "$NB_STOP_TIMEOUT" pct exec "$ctid" -- bash -c "cd '/${NB_SERVER_DIR}' && docker compose stop" >>"$LOG_FILE" 2>&1; then
+        log_info "NetBird server stopped in CT ${ctid} (docker compose stop)"
+    else
+        log_warn "docker compose stop in CT ${ctid} failed or took more than ${NB_STOP_TIMEOUT} s: the data is saved after pct stop" -c
+    fi
+    if timeout "$NB_STOP_TIMEOUT" pct exec "$ctid" -- netbird service stop >>"$LOG_FILE" 2>&1; then
+        log_info "Routing peer stopped in CT ${ctid} (netbird service stop)"
+    else
+        log_warn "netbird service stop in CT ${ctid} failed or took more than ${NB_STOP_TIMEOUT} s: the data is saved after pct stop" -c
+    fi
+}
+
+################################################################################
 # Function: destroy_netbird_ct
-# Description: Stop the CT, save its NetBird data (backup_netbird_data), then
+# Description: Stop NetBird in the CT (stop_netbird_in_ct) and the CT, save
+#              its NetBird data (backup_netbird_data), then
 #              destroy it with its volumes (nothing if it is gone) and remove
 #              mslnb
 #
@@ -301,6 +345,7 @@ destroy_netbird_ct() {
         # earlier version has no cut: only a warning
         pct exec "$ctid" -- /usr/local/sbin/msl-netbird-guard cut --reason rebuild >>"$LOG_FILE" 2>&1 \
             || log_warn "The counts of the access guard of CT ${ctid} since the last cut were not saved (no msl-netbird-guard cut in the CT?)"
+        stop_netbird_in_ct "$ctid"
         pct stop "$ctid" >>"$LOG_FILE" 2>&1 || die "Failed to stop CT ${ctid} (see ${LOG_FILE})"
     fi
     backup_netbird_data "$ctid" "$was_running"
