@@ -170,8 +170,21 @@ VXLAN ゲートウェイのフェイルオーバー、VM ホッピングの防�
 - 準備を少なく始めたい、OpenVPN を使いたい → Pritunl 版
 - DS-Lite の回線、ポートを増やしたくない、管理者の経路もまとめて用意したい → NetBird 版
 
-詳しい比較は [Wiki](https://github.com/zelogx/msl-setup/wiki/VPN-%E3%82%B5%E3%83%BC%E3%83%90%E3%83%BC%E3%81%AE%E9%81%B8%E3%81%B3%E6%96%B9:-Pritunl-%E7%89%88%E3%81%A8-NetBird-%E7%89%88%E3%81%AE%E6%AF%94%E8%BC%83) を、NetBird 版の準備は [DuckDNS](https://github.com/zelogx/msl-setup/wiki/NetBird-%E7%89%88%E3%81%AE%E6%BA%96%E5%82%99%3A-DuckDNS-%E3%82%92%E4%BD%BF%E3%81%86%E5%A0%B4%E5%90%88) / [独自ドメイン](https://github.com/zelogx/msl-setup/wiki/NetBird-%E7%89%88%E3%81%AE%E6%BA%96%E5%82%99%3A-%E7%8B%AC%E8%87%AA%E3%83%89%E3%83%A1%E3%82%A4%E3%83%B3%E3%82%92%E4%BD%BF%E3%81%86%E5%A0%B4%E5%90%88) を参照してください。
+詳しい比較は [Wiki](https://github.com/zelogx/msl-setup/wiki/VPN-%E3%82%B5%E3%83%BC%E3%83%90%E3%83%BC%E3%81%AE%E9%81%B8%E3%81%B3%E6%96%B9:-Pritunl-%E7%89%88%E3%81%A8-NetBird-%E7%89%88%E3%81%AE%E6%AF%94%E8%BC%83) を参照してください。
 ルーターに設定する値（ポートフォワード・static route）は、`01_networkSetup.sh` と `02_vpnSetup.sh` の最後に表示されます。
+
+#### NetBird を選ぶ場合の事前準備
+
+NetBird にはドメイン名が必須です（持っていなくても無償の DuckDNS で用意できます）。
+`02_vpnSetup.sh` の実行前に、以下のいずれかを準備してください。
+
+| ご自分の状況 | 方法 | サーバー証明書 |
+|---|---|---|
+| ドメインを持っていない | DuckDNS（無償） | 自動で取得・更新 |
+| 独自ドメインを Cloudflare で管理している | Cloudflare | 自動で取得・更新 |
+| 独自ドメインを Cloudflare 以外で管理している | 手動（manual） | ご自身で取得・更新 |
+
+→ [NetBird 版の事前準備（詳しい手順）](https://github.com/zelogx/msl-setup/wiki/NetBird-%E7%89%88%E3%81%AE%E4%BA%8B%E5%89%8D%E6%BA%96%E5%82%99)
 
 ### 4.3. アップグレード
 

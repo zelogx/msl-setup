@@ -170,8 +170,21 @@ Choose Pritunl or NetBird in `00_configNetwork.sh`. To change it later, uninstal
 - Fewer preparations, or you want OpenVPN → Pritunl edition
 - A DS-Lite line, fewer ports, or remote access for administrators included → NetBird edition
 
-See the [Wiki](https://github.com/zelogx/msl-setup/wiki/Choosing-a-VPN-Server:-Pritunl-vs-NetBird) for a detailed comparison, and [DuckDNS](https://github.com/zelogx/msl-setup/wiki/NetBird-Prerequisites%3A-Using-DuckDNS) / [your own domain](https://github.com/zelogx/msl-setup/wiki/NetBird-Prerequisites%3A-Using-Your-Own-Domain) for the NetBird preparation.
+See the [Wiki](https://github.com/zelogx/msl-setup/wiki/Choosing-a-VPN-Server:-Pritunl-vs-NetBird) for a detailed comparison.
 The values to set on the router (port forwarding and static routes) are shown at the end of `01_networkSetup.sh` and `02_vpnSetup.sh`.
+
+#### Before choosing NetBird
+
+NetBird requires a domain name (if you do not have one, you can get one for free with DuckDNS).
+Prepare one of the following before running `02_vpnSetup.sh`.
+
+| Your situation | Method | Server certificate |
+|---|---|---|
+| You do not have a domain | DuckDNS (free) | Issued and renewed automatically |
+| Your own domain is managed at Cloudflare | Cloudflare | Issued and renewed automatically |
+| Your own domain is managed elsewhere | Manual | Obtained and renewed by you |
+
+→ [NetBird Prerequisites (detailed steps)](https://github.com/zelogx/msl-setup/wiki/NetBird-Prerequisites)
 
 ### 3.3. Upgrade
 
