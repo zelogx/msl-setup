@@ -421,7 +421,7 @@ nb_print_done() {
     pt_ig_ip="$(msl_env_file_value .env PT_IG_IP)"
     echo ""
     echo "=========================================="
-    msg_printf NB_DONE "$NB_DOMAIN" "$port" "$ctid" "$ctid"
+    msg_printf NB_DONE "$NB_DOMAIN" "$port" "$ctid" "$ctid" "$MSG_NB_GUIDE_URL"
     echo ""
     msg_printf NB_DONE_LAN "$NB_DOMAIN" "$NB_DOMAIN" "$pt_ig_ip" "$pt_ig_ip" "$NB_DOMAIN" "$NB_DOMAIN"
     echo ""

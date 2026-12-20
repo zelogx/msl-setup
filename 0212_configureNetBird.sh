@@ -123,6 +123,8 @@ readonly CT_FILES=(
     "${SCRIPT_DIR}/lib/netbird_ct/msl-netbird-guard.service"
     "${SCRIPT_DIR}/lib/netbird_ct/msl-netbird-guard-update.service"
     "${SCRIPT_DIR}/lib/netbird_ct/msl-netbird-guard-update.timer"
+    "${SCRIPT_DIR}/lib/netbird_ct/msl-netbird-guard-cut.service"
+    "${SCRIPT_DIR}/lib/netbird_ct/msl-netbird-guard-cut.timer"
     "${SCRIPT_DIR}/lib/netbird_ct/fail2ban-msl-netbird.jail"
     "${SCRIPT_DIR}/lib/netbird_ct/fail2ban-msl-netbird-login.filter"
     "${SCRIPT_DIR}/lib/netbird_ct/fail2ban-msl-netbird-guard.action"
@@ -707,7 +709,7 @@ write_ct_notes() {
     LC_ALL=C.UTF-8 pct set "$CTID" --description "$notes" >/dev/null || die "Failed to write the notes of CT ${CTID}"
     ct_exec "$CTID" rm -f /etc/msl-netbird/owner.password /etc/msl-netbird/admin.password \
         || log_warn "Failed to remove the password files in CT ${CTID}"
-    msg_printf NB_CFG_NOTES "$CTID"
+    msg_printf NB_CFG_NOTES "$CTID" "$MSG_NB_GUIDE_URL"
     log_info "Notes of CT ${CTID} written (owner credentials); password file removed from the CT"
 }
 

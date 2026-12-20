@@ -15,8 +15,10 @@
 #          Installed as /usr/local/sbin/msl-netbird-guard by ct_install.sh;
 #          internal: used by mslnb on the Proxmox host (pct exec), by
 #          msl-netbird-guard.service (load at boot), by
-#          msl-netbird-guard-update.timer (refresh, monthly), by fail2ban
-#          (ban, unban, is-exempt) and by msl-netbird-check (check).
+#          msl-netbird-guard-update.timer (refresh, monthly), by
+#          msl-netbird-guard-cut.timer (cut, daily) and the stop of
+#          msl-netbird-guard.service (cut), by fail2ban (ban, unban,
+#          is-exempt) and by msl-netbird-check (check).
 #
 # Main functions/commands used:
 #   - fetch:   download the five RIR files (the NRO file for a registry that
@@ -29,6 +31,9 @@
 #              time zone, public address) and write GUARD_CONF
 #   - country: list | add <CC>... | del <CC>... | on | off
 #   - ban <ip> <seconds> / unban <ip> / is-exempt <ip>: for fail2ban
+#   - cut [--reason daily|stop|rebuild]: take the counters out and set them
+#              to 0 (nft reset counters, one step), add a line to HISTORY
+#   - history: the counts per day (30 days) and per month (11 months)
 #   - status / check: for mslnb status and msl-netbird-check
 #   - lookup <ip>: the country of an address in DATA_DIR
 #
@@ -38,7 +43,8 @@
 #     ct_install.sh step guard)
 #
 # Usage:
-#   msl-netbird-guard <fetch|load|refresh|status|check>
+#   msl-netbird-guard <fetch|load|refresh|status|check|history>
+#   msl-netbird-guard cut [--reason daily|stop|rebuild]
 #   msl-netbird-guard setup [--countries "JP PH"|none] [--timezone <tz>]
 #                           [--restored <guard.conf>]
 #   msl-netbird-guard country <list|add CC...|del CC...|on|off>
@@ -57,12 +63,19 @@
 #     daily check reports it as NG) rather than locking everyone out.
 #   - Not nftables.service: its /etc/nftables.conf starts with flush
 #     ruleset, which would remove the rules of Docker and NetBird.
+#   - Counts (REVIEW_NOTES F-71): the counters hold the packets since the
+#     last cut. HISTORY has a line per cut (from, to, reason and the four
+#     counts), the lines of the last HISTORY_DAYS days; from is the later of
+#     the last to and the boot of the CT. A cut after a boot that did not
+#     follow a stop or a rebuild line is marked after-unclean-stop (the
+#     packets of that time were lost). A day is the date of from.
 #   - Exempt: private, loopback, link-local and ULA addresses, PT_IG_IP,
 #     VPN_POOL, and the /64 of the global IPv6 of eth0 (the LAN).
 #   - Messages in English on stdout only (standalone, CLAUDE.md 5.2).
 ################################################################################
 
 import datetime
+import fcntl
 import ipaddress
 import json
 import os
@@ -88,6 +101,13 @@ ZONE_TAB = "/usr/share/zoneinfo/zone.tab"
 ZONEINFO = "/usr/share/zoneinfo"
 TZDATA_ZI = ZONEINFO + "/tzdata.zi"
 PUBLIC_IPV4_FILE = "/run/msl-netbird/public-ipv4"
+# The counts per cut (REVIEW_NOTES F-71): kept with the NetBird data by 0211
+HISTORY_FILE = STATE_DIR + "/history.tsv"
+HISTORY_LOCK = STATE_DIR + "/history.lock"
+HISTORY_DAYS = 365
+HISTORY_HEADER = "# from\tto\treason\tcountry_tcp\tcountry_udp\tban_tcp\tban_udp"
+CUT_REASONS = ("daily", "stop", "rebuild")
+UNCLEAN_MARK = "after-unclean-stop"
 
 RIR_URLS = {
     "apnic": "https://ftp.apnic.net/stats/apnic/delegated-apnic-extended-latest",
@@ -861,6 +881,200 @@ def data_age_days():
     return (datetime.datetime.now(datetime.timezone.utc) - t).days, t.astimezone().strftime("%Y-%m-%d %H:%M %Z")
 
 
+# ---------------------------------------------------------------------------
+# counts per cut (REVIEW_NOTES F-71)
+# ---------------------------------------------------------------------------
+
+def now_local():
+    return datetime.datetime.now().astimezone().replace(microsecond=0)
+
+
+def boot_time():
+    """The boot of the CT (/proc/uptime: per container with lxcfs)."""
+    with open("/proc/uptime", encoding="ascii") as f:
+        up = float(f.read().split()[0])
+    return (now_local() - datetime.timedelta(seconds=up)).replace(microsecond=0)
+
+
+def read_history():
+    """The lines of HISTORY_FILE as dicts (from and to as datetimes); bad
+    lines are skipped."""
+    rows = []
+    try:
+        f = open(HISTORY_FILE, encoding="utf-8")
+    except FileNotFoundError:
+        return rows
+    with f:
+        for line in f:
+            if not line.strip() or line.startswith("#"):
+                continue
+            p = line.rstrip("\n").split("\t")
+            if len(p) != 7:
+                continue
+            try:
+                rows.append({"from": datetime.datetime.fromisoformat(p[0]),
+                             "to": datetime.datetime.fromisoformat(p[1]), "reason": p[2],
+                             "country_tcp": int(p[3]), "country_udp": int(p[4]),
+                             "ban_tcp": int(p[5]), "ban_udp": int(p[6])})
+            except ValueError:
+                continue
+    return rows
+
+
+def write_history(rows):
+    os.makedirs(STATE_DIR, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".history.", dir=STATE_DIR)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(HISTORY_HEADER + "\n")
+            for r in rows:
+                f.write("%s\t%s\t%s\t%d\t%d\t%d\t%d\n" % (
+                    r["from"].isoformat(), r["to"].isoformat(), r["reason"],
+                    r["country_tcp"], r["country_udp"], r["ban_tcp"], r["ban_udp"]))
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, HISTORY_FILE)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def counts_text(c):
+    return "countries TCP %d / UDP %d, ban TCP %d / UDP %d" % (
+        c["country_tcp"], c["country_udp"], c["ban_tcp"], c["ban_udp"])
+
+
+def sum_counts(rows):
+    out = {n: 0 for n in COUNTERS}
+    for r in rows:
+        for n in COUNTERS:
+            out[n] += r[n]
+    return out
+
+
+def current_counts():
+    """The counters now (since the last cut); None when the table is gone."""
+    c = {n: counter_packets(n) for n in COUNTERS}
+    return None if any(v is None for v in c.values()) else c
+
+
+def last_cut_time(rows):
+    """Start of the counters now: the later of the last to and the boot."""
+    boot = boot_time()
+    return max(rows[-1]["to"], boot) if rows else boot
+
+
+def cmd_cut(args):
+    reason = "daily"
+    if args:
+        if len(args) != 2 or args[0] != "--reason" or args[1] not in CUT_REASONS:
+            raise GuardError("usage: cut [--reason %s]" % "|".join(CUT_REASONS))
+        reason = args[1]
+    os.makedirs(STATE_DIR, exist_ok=True)
+    with open(HISTORY_LOCK, "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if not table_exists():
+            raise GuardError("table %s %s is not loaded: nothing counted" % (FAMILY, TABLE))
+        rows = read_history()
+        boot = boot_time()
+        start = last_cut_time(rows)
+        mark = bool(rows) and rows[-1]["reason"].split(",")[0] not in ("stop", "rebuild") and boot > rows[-1]["to"]
+        # One step: the values before the reset, the counters at 0 after it
+        j = nft_json(["reset", "counters", "table", FAMILY, TABLE])
+        c = {}
+        for o in (j or {}).get("nftables", []):
+            if "counter" in o and o["counter"].get("name") in COUNTERS:
+                c[o["counter"]["name"]] = int(o["counter"].get("packets", 0))
+        if len(c) != len(COUNTERS):
+            raise GuardError("nft reset counters: the counters %s were not read" % " ".join(COUNTERS))
+        end = now_local()
+        row = {"from": start, "to": end, "reason": reason + ("," + UNCLEAN_MARK if mark else "")}
+        row.update(c)
+        keep_from = end - datetime.timedelta(days=HISTORY_DAYS)
+        rows = [r for r in rows if r["to"] >= keep_from] + [row]
+        write_history(rows)
+    log("INFO counted %s - %s (%s): %s" % (start.isoformat(), end.isoformat(), row["reason"], counts_text(c)))
+    return 0
+
+
+def day_totals(rows):
+    """{date: counts} by the date of from."""
+    out = {}
+    for r in rows:
+        d = r["from"].date()
+        t = out.setdefault(d, {n: 0 for n in COUNTERS})
+        for n in COUNTERS:
+            t[n] += r[n]
+    return out
+
+
+def last_30_days(rows, today):
+    first = today - datetime.timedelta(days=29)
+    return [r for r in rows if r["from"].date() >= first]
+
+
+def check_counts_line():
+    """The INFO line of the counts for cmd_check: the day before and the
+    counters since the last cut."""
+    rows = read_history()
+    yesterday = now_local().date() - datetime.timedelta(days=1)
+    cur = current_counts()
+    y = day_totals(rows).get(yesterday)
+    return ("INFO access guard: stopped on %s: %s; since the last cut (%s): %s; banned now %d"
+            % (yesterday.isoformat(), counts_text(y) if y else "no record",
+               last_cut_time(rows).strftime("%Y-%m-%d %H:%M"), counts_text(cur) if cur else "table not loaded",
+               len(banned())))
+
+
+def cmd_history(_args=None):
+    rows = read_history()
+    today = now_local().date()
+    cur = current_counts()
+    since = last_cut_time(rows)
+    if rows:
+        print("Records since %s (%d lines, kept %d days)" % (rows[0]["from"].strftime("%Y-%m-%d %H:%M"), len(rows), HISTORY_DAYS))
+    else:
+        print("No records yet (the first cut is at 00:05)")
+    print("Since the last cut (%s): %s" % (since.strftime("%Y-%m-%d %H:%M"),
+                                          counts_text(cur) if cur else "table %s %s not loaded" % (FAMILY, TABLE)))
+    fmt = "  %-10s %9s %9s %9s %9s%s"
+    days = day_totals(rows)
+    if cur:
+        t = days.setdefault(since.date(), {n: 0 for n in COUNTERS})
+        for n in COUNTERS:
+            t[n] += cur[n]
+    marks = {r["from"].date() for r in rows if UNCLEAN_MARK in r["reason"]}
+    print("Per day (last 30 days; a day is from its 00:05 to the 00:05 of the next day):")
+    print(fmt % ("date", "cntry TCP", "cntry UDP", "ban TCP", "ban UDP", ""))
+    first = today - datetime.timedelta(days=29)
+    if rows:
+        first = max(first, rows[0]["from"].date())
+    d = first
+    while d <= today:
+        t = days.get(d, {n: 0 for n in COUNTERS})
+        note = "  (after an unclean stop: part not counted)" if d in marks else ""
+        print(fmt % (d.isoformat(), t["country_tcp"], t["country_udp"], t["ban_tcp"], t["ban_udp"], note))
+        d += datetime.timedelta(days=1)
+    older = [r for r in rows if r["from"].date() < today - datetime.timedelta(days=29)]
+    if older:
+        months = {}
+        for r in older:
+            k = r["from"].strftime("%Y-%m")
+            t = months.setdefault(k, {n: 0 for n in COUNTERS})
+            for n in COUNTERS:
+                t[n] += r[n]
+        print("Per month (before the last 30 days; up to 11 months):")
+        print(fmt % ("month", "cntry TCP", "cntry UDP", "ban TCP", "ban UDP", ""))
+        for k in sorted(months, reverse=True)[:11]:
+            t = months[k]
+            print(fmt % (k, t["country_tcp"], t["country_udp"], t["ban_tcp"], t["ban_udp"], ""))
+    return 0
+
+
 def cmd_status(_args=None):
     conf = read_conf()
     days, when = data_age_days()
@@ -873,9 +1087,14 @@ def cmd_status(_args=None):
     else:
         print("  ranges loaded:  table %s %s not loaded" % (FAMILY, TABLE))
     print("  country data:   %s" % ("%s (%d days ago)" % (when, days) if when else "none"))
-    c = {n: counter_packets(n) for n in COUNTERS}
-    print("  stopped (packets since the CT started): countries TCP %s / UDP %s, ban TCP %s / UDP %s"
-          % (c["country_tcp"], c["country_udp"], c["ban_tcp"], c["ban_udp"]))
+    rows = read_history()
+    today = now_local().date()
+    cur = current_counts()
+    print("  stopped since the last cut (%s): %s"
+          % (last_cut_time(rows).strftime("%Y-%m-%d %H:%M"), counts_text(cur) if cur else "table not loaded"))
+    t = sum_counts(last_30_days(rows, today) + ([cur] if cur else []))
+    print("  stopped in the last 30 days: %s (%s; mslnb guard history)"
+          % (counts_text(t), "records since %s" % rows[0]["from"].strftime("%Y-%m-%d") if rows else "no records yet"))
     running, jail_ok, f2b = fail2ban_state()
     b = banned()
     print("  banned now:     %d%s" % (len(b), (" (" + ", ".join(ip for ip, _ in b[:10]) + (" ..." if len(b) > 10 else "") + ")") if b else ""))
@@ -952,9 +1171,7 @@ def cmd_check(_args=None):
         print("OK   fail2ban: jail %s" % JAIL)
     else:
         print("NG   fail2ban: %s (systemctl status fail2ban)" % ("jail %s missing" % JAIL if running else "not running"))
-    c = {n: counter_packets(n) for n in COUNTERS}
-    print("INFO access guard: stopped since the CT started: countries TCP %s / UDP %s, ban TCP %s / UDP %s; banned now %d"
-          % (c["country_tcp"], c["country_udp"], c["ban_tcp"], c["ban_udp"], len(banned())))
+    print(check_counts_line())
     return 0
 
 
@@ -962,6 +1179,7 @@ COMMANDS = {
     "fetch": cmd_fetch, "load": cmd_load, "refresh": cmd_refresh, "setup": cmd_setup,
     "country": cmd_country, "ban": cmd_ban, "unban": cmd_unban, "is-exempt": cmd_is_exempt,
     "lookup": cmd_lookup, "status": cmd_status, "check": cmd_check,
+    "cut": cmd_cut, "history": cmd_history,
 }
 
 

@@ -75,7 +75,7 @@ readonly NGINX_MAIN_CONF=/etc/nginx/modules-enabled/90-msl-main.conf
 # for 10 days (REVIEW_NOTES F-51)
 readonly CERT_WARN_DAYS=20
 # Services of the timers whose failure is otherwise seen only in the journal
-readonly TIMER_SERVICES=(msl-certbot-renew msl-duckdns-update msl-cloudflare-dns msl-netbird-guard-update)
+readonly TIMER_SERVICES=(msl-certbot-renew msl-duckdns-update msl-cloudflare-dns msl-netbird-guard-update msl-netbird-guard-cut)
 # Access guard (REVIEW_NOTES F-44, F-45): its own checks
 readonly GUARD_BIN=/usr/local/sbin/msl-netbird-guard
 readonly ACCESS_LOG=/var/log/nginx/netbird.access.log

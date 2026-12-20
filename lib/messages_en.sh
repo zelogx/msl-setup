@@ -540,8 +540,8 @@ MSG_NB_CFG_GUARD="Setting up the access guard: allowed countries, and a ban of s
 MSG_NB_CFG_REBOOT="Restarting the CT (applies the OS update; NetBird must start by itself)..."
 MSG_NB_CFG_CHECKS="Checking the NetBird setup..."
 # Operation guide on the website (source: docs/OPERATION_GUIDE.md); the NetBird edition is chapter 5
-MSG_NB_GUIDE_URL="https://www.zelogx.com/documents/operation-guide/"
-MSG_NB_CFG_NOTES="The configuration and the initial credentials (NetBird owner, SSH) are written to the notes of CT %s. The operation procedures are in the Operation guide (chapter 5): ${MSG_NB_GUIDE_URL}"
+MSG_NB_GUIDE_URL="https://www.zelogx.com/documents/operation-guide/#5-netbird-edition-operations"
+MSG_NB_CFG_NOTES="The configuration and the initial credentials (NetBird owner, SSH) are written to the notes of CT %s. The operation procedures are in the Operation guide (chapter 5): %s"
 MSG_NB_CFG_DONE="The NetBird server for %s is ready."
 MSG_NB_CFG_DONE_RESTORED="The NetBird data was restored from %s: the users and devices are as before."
 MSG_NB_CFG_DONE_NO_RESTORE="Note: the saved data in %s was not used. Running ./02_vpnSetup.sh again saves the data of this new server there (it replaces the saved data)."
@@ -575,7 +575,7 @@ MSG_NB_DONE="NetBird setup complete.
     - From the LAN: see the note below (other places get a guide page)
     - The first login shows \"Get started with NetBird\": choose \"Skip to Dashboard\" at the bottom
   Owner and SSH login: the notes of CT %s (Proxmox GUI: CT %s > Summary > Notes)
-  Operation guide (users, updates, backup): ${MSG_NB_GUIDE_URL} (chapter 5)
+  Operation guide (users, updates, backup): %s (chapter 5)
   Maintenance on this Proxmox host (as root): mslnb status (mslnb help)
   People: Users > Invite User in the dashboard (group MSL tenant-XX-users); the invitation link works from the Internet,
           and after the login the dashboard shows the user how to install and set up the NetBird app.

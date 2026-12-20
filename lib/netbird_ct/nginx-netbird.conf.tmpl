@@ -31,6 +31,8 @@
 # - The local password login of the embedded IdP is limited per source
 #   (limit_req, 429; REVIEW_NOTES F-36), in two stages (F-44); its POSTs are
 #   also written to netbird.login.log for fail2ban (F-44).
+# - Periodic requests of this CT itself are not written to the access log
+#   ($nb_access_log; REVIEW_NOTES F-65).
 # - On a non-standard port, every Host header is $http_host ($host drops the
 #   port and the clients are redirected to 443 later).
 
@@ -72,6 +74,26 @@ limit_req_zone $nb_login_limit_key zone=nb_login_slow:1m rate=1r/m;
 map $nb_login_limit_key $nb_login_log {
     default 1;
     "" 0;
+}
+
+# Periodic requests of this CT itself are not written to the access log
+# (REVIEW_NOTES F-65): the login limit test of msl-netbird-check (127.0.0.2,
+# 400 and 429; its 444 lines stay, msl-netbird-check reads them) and the
+# successful signal messages of the routing peer of this CT (PT_IG_IP:
+# /etc/hosts maps both names to it, in every DNS mode). Failures and the
+# requests of every other source are written as before. Two maps, so that
+# the keys stay short (a key longer than about 50 characters does not fit
+# the default map_hash_bucket_size of 64).
+map $uri $nb_self_uri {
+    default "";
+    /oauth2/auth/local/login L;
+    /signalexchange.SignalExchange/Send S;
+}
+map "$remote_addr:$request_method:$nb_self_uri:$status" $nb_access_log {
+    default 1;
+    "127.0.0.2:POST:L:400" 0;
+    "127.0.0.2:POST:L:429" 0;
+    "@PT_IG_IP@:POST:S:200" 0;
 }
 
 # The APIs opened to the users: admin sources any method; others GET, HEAD or
@@ -138,7 +160,7 @@ server {
     # is limited (see nb_login above) and logged for fail2ban (an access_log
     # here replaces the one of the server block, so both are given)
     location ~ ^/oauth2/ {
-        access_log /var/log/nginx/netbird.access.log;
+        access_log /var/log/nginx/netbird.access.log combined if=$nb_access_log;
         access_log /var/log/nginx/netbird.login.log combined if=$nb_login_log;
         limit_req zone=nb_login burst=10 nodelay;
         limit_req zone=nb_login_slow burst=20 nodelay;

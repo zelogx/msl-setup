@@ -20,6 +20,8 @@
 #   - country: the allowed countries of the access guard (list, add, del,
 #             on, off, update: the country data again; REVIEW_NOTES F-45)
 #   - unban:  lift the ban of a source (fail2ban and the ban set; F-44)
+#   - guard history: the packets stopped by the access guard per day (30
+#             days) and per month (11 months; REVIEW_NOTES F-71)
 #   - help:   usage
 #
 # Dependencies:
@@ -34,6 +36,7 @@
 #   mslnb update [-y]
 #   mslnb country <list|add CC...|del CC...|on|off|update>
 #   mslnb unban <IP>
+#   mslnb guard history
 #   mslnb help
 #
 # Notes:
@@ -230,7 +233,7 @@ cmd_status() {
         fi
         # From the journal (kept over a restart of the CT), as the daily check
         echo "Timers (last run: result):"
-        for u in msl-netbird-check msl-certbot-renew msl-duckdns-update msl-cloudflare-dns msl-netbird-guard-update apt-daily-upgrade; do
+        for u in msl-netbird-check msl-certbot-renew msl-duckdns-update msl-cloudflare-dns msl-netbird-guard-update msl-netbird-guard-cut apt-daily-upgrade; do
             systemctl cat "${u}.service" >/dev/null 2>&1 || continue
             printf "  %-24s %s\n" "$u" "$(msl-netbird-check --last-run "${u}.service" 2>/dev/null || echo "?")"
         done
@@ -497,6 +500,23 @@ cmd_unban() {
 }
 
 ################################################################################
+# Function: cmd_guard
+# Description: guard history: the counts of the access guard per day and per
+#              month (REVIEW_NOTES F-71)
+#
+# Main commands/functions used:
+#   - ct_run msl-netbird-guard history
+################################################################################
+cmd_guard() {
+    [[ $# -eq 1 && "$1" == "history" ]] || { usage; exit 1; }
+    require_root
+    load_nb_env
+    require_ct_here
+    require_guard
+    ct_run "$CT_GUARD_BIN" history
+}
+
+################################################################################
 # Function: usage
 # Description: Print the usage
 ################################################################################
@@ -525,6 +545,9 @@ Commands:
            Connections to the NetBird port from other countries are refused.
            The LAN, the NetBird network and the private addresses always pass.
   unban IP             Lift the ban of a source that failed the login too often
+  guard history        The packets stopped by the access guard per day (last
+                       30 days) and per month (11 months before). Counted at
+                       00:05 every day and when the CT stops
   help     Show this help
 EOF
 }
@@ -555,6 +578,10 @@ main() {
         unban)
             shift
             cmd_unban "$@"
+            ;;
+        guard)
+            shift
+            cmd_guard "$@"
             ;;
         -h|--help|help)
             usage

@@ -1,0 +1,10 @@
+# Zelogx(TM) Multi-Project Secure Lab Setup - installed by 0212_configureNetBird.sh
+# Takes the counters of the access guard out, sets them to 0 and adds a line
+# to /var/lib/msl-netbird/guard/history.tsv (REVIEW_NOTES F-71)
+[Unit]
+Description=MSL Setup: count the packets stopped by the access guard (daily cut)
+After=msl-netbird-guard.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/msl-netbird-guard cut --reason daily

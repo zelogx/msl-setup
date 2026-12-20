@@ -166,6 +166,10 @@ readonly NB_GUARD_ENV=/etc/msl-netbird/guard.env
 readonly NB_GUARD_CONF=/etc/msl-netbird/guard.conf
 # guard.conf of the restored data, kept by restore-data for the step guard
 readonly NB_RESTORE_GUARD=guard.conf.restored
+# The counts of the access guard (REVIEW_NOTES F-71): kept with the NetBird
+# data, restored by the step guard
+readonly NB_GUARD_HISTORY=/var/lib/msl-netbird/guard/history.tsv
+readonly NB_RESTORE_HISTORY=guard-history.tsv.restored
 readonly NB_LOGIN_LOG=/var/log/nginx/netbird.login.log
 readonly F2B_JAIL=msl-netbird-login
 # REVIEW_NOTES F-48 / F-46 / F-52
@@ -867,12 +871,17 @@ step_restore_data() {
     log "Databases restored: $(cd "$vol" && ls ./*.db* | sed 's|^\./||' | grep -v '^geonames' | tr '\n' ' ')"
     python3 "${INSTALL_DIR}/nb_restore_secrets.py" --old "${tmp}/opt/netbird/config.yaml" --new "${NB_DIR}/config.yaml" \
         || fail "Putting the saved secrets into ${NB_DIR}/config.yaml failed"
-    rm -rf "${INSTALL_DIR:?}/${NB_RESTORE_PEER}" "${INSTALL_DIR:?}/${NB_RESTORE_GUARD}"
+    rm -rf "${INSTALL_DIR:?}/${NB_RESTORE_PEER}" "${INSTALL_DIR:?}/${NB_RESTORE_GUARD}" "${INSTALL_DIR:?}/${NB_RESTORE_HISTORY}"
     mv "${tmp}/var/lib/netbird" "${INSTALL_DIR}/${NB_RESTORE_PEER}"
     # The allowed countries of the earlier CT (saved since v2.2.1), for the step guard
     if [[ -s "${tmp}${NB_GUARD_CONF}" ]]; then
         install -m 0600 "${tmp}${NB_GUARD_CONF}" "${INSTALL_DIR}/${NB_RESTORE_GUARD}"
         log "Allowed countries of the saved data kept for the step guard: $(sed -n 's/^COUNTRIES=//p' "${INSTALL_DIR}/${NB_RESTORE_GUARD}")"
+    fi
+    # The counts of the access guard of the earlier CT (REVIEW_NOTES F-71)
+    if [[ -s "${tmp}${NB_GUARD_HISTORY}" ]]; then
+        install -m 0644 "${tmp}${NB_GUARD_HISTORY}" "${INSTALL_DIR}/${NB_RESTORE_HISTORY}"
+        log "Counts of the access guard of the saved data kept for the step guard: $(grep -vc '^#' "${INSTALL_DIR}/${NB_RESTORE_HISTORY}") lines"
     fi
     chmod 0700 "${INSTALL_DIR}/${NB_RESTORE_PEER}"
     rm -rf "$tmp" "$tarball"
@@ -1116,7 +1125,7 @@ step_nginx() {
         apt-get install -y nginx >>"$APT_LOG" 2>&1 || { tail -n 30 "$APT_LOG"; fail "apt-get install nginx failed"; }
     fi
     sed -e "s|@NB_DOMAIN@|${NB_DOMAIN}|g" -e "s|@NB_TCP_PORT@|${NB_TCP_PORT}|g" \
-        -e "s|@ML_GW@|${ml_gw}|g" -e "s|@TLS_DIR@|$(tls_dir)|g" \
+        -e "s|@ML_GW@|${ml_gw}|g" -e "s|@PT_IG_IP@|${pt_ig_ip}|g" -e "s|@TLS_DIR@|$(tls_dir)|g" \
         -e "s|^@IPV6_ALLOW@$|${v6_line}|" \
         "${INSTALL_DIR}/nginx-netbird.conf.tmpl" > "${NGINX_SITE}.new"
     if grep -q '@[A-Z0-9_]*@' "${NGINX_SITE}.new"; then
@@ -1335,6 +1344,14 @@ step_guard() {
     args+=(--timezone "${NB_HOST_TZ:-}")
     "$NB_GUARD_BIN" setup "${args[@]}" || fail "The allowed countries could not be set (see above)"
     rm -f "$restored"
+    # The counts of the earlier CT (REVIEW_NOTES F-71); its last line is the
+    # cut of the rebuild, so the first cut here is not marked
+    if [[ -s "${INSTALL_DIR}/${NB_RESTORE_HISTORY}" ]]; then
+        install -d -m 0755 "$(dirname "$NB_GUARD_HISTORY")"
+        install -m 0644 "${INSTALL_DIR}/${NB_RESTORE_HISTORY}" "$NB_GUARD_HISTORY"
+        rm -f "${INSTALL_DIR}/${NB_RESTORE_HISTORY}"
+        log "Counts of the access guard restored: $(grep -vc '^#' "$NB_GUARD_HISTORY") lines"
+    fi
     "$NB_GUARD_BIN" load || fail "The access guard could not be loaded (see above)"
 
     # Nginx writes the login log since the step nginx; fail2ban needs the file
@@ -1349,10 +1366,12 @@ step_guard() {
     install -m 0644 "${INSTALL_DIR}/msl-netbird-guard.service" /etc/systemd/system/
     install -m 0644 "${INSTALL_DIR}/msl-netbird-guard-update.service" /etc/systemd/system/
     install -m 0644 "${INSTALL_DIR}/msl-netbird-guard-update.timer" /etc/systemd/system/
+    install -m 0644 "${INSTALL_DIR}/msl-netbird-guard-cut.service" /etc/systemd/system/
+    install -m 0644 "${INSTALL_DIR}/msl-netbird-guard-cut.timer" /etc/systemd/system/
     systemctl daemon-reload
     # The start loads the table again (the same content): the unit is active
-    systemctl enable msl-netbird-guard.service msl-netbird-guard-update.timer >/dev/null 2>&1
-    systemctl start msl-netbird-guard.service msl-netbird-guard-update.timer
+    systemctl enable msl-netbird-guard.service msl-netbird-guard-update.timer msl-netbird-guard-cut.timer >/dev/null 2>&1
+    systemctl start msl-netbird-guard.service msl-netbird-guard-update.timer msl-netbird-guard-cut.timer
     fail2ban-client -t >/dev/null 2>&1 || { fail2ban-client -t 2>&1 | tail -n 20; fail "fail2ban configuration test failed"; }
     systemctl enable fail2ban >/dev/null 2>&1
     systemctl restart fail2ban

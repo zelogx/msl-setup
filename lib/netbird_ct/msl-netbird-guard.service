@@ -2,16 +2,19 @@
 # Loads the nftables table inet msl_guard at boot, before Nginx and the routing
 # peer listen on the NetBird ports (REVIEW_NOTES F-44, F-45). Not
 # nftables.service: its flush ruleset would remove the rules of Docker and NetBird.
+# At the stop of the CT the counters are counted (cut --reason stop; REVIEW_NOTES
+# F-71) before nftables.service flushes the ruleset (After=: stopped first).
 [Unit]
 Description=MSL Setup: access guard of the NetBird server (countries, login ban)
 Wants=network-online.target
-After=network-online.target
+After=network-online.target nftables.service
 Before=nginx.service netbird.service fail2ban.service
 
 [Service]
 Type=oneshot
 RemainAfterExit=yes
 ExecStart=/usr/local/sbin/msl-netbird-guard load
+ExecStop=-/usr/local/sbin/msl-netbird-guard cut --reason stop
 
 [Install]
 WantedBy=multi-user.target

@@ -540,8 +540,8 @@ MSG_NB_CFG_GUARD="アクセスガード（許可する国と、ログインの�
 MSG_NB_CFG_REBOOT="CT を再起動しています（OS の更新を反映し、NetBird が自動で起動することを確かめます）..."
 MSG_NB_CFG_CHECKS="NetBird の設定を確認しています..."
 # 公式サイトの運用ガイド（元原稿は docs/OPERATION_GUIDE_jp.md）。NetBird 版は 5 章
-MSG_NB_GUIDE_URL="https://www.zelogx.com/ja/documents/operation-guide/"
-MSG_NB_CFG_NOTES="構成と初期のクレデンシャル（NetBird の owner、SSH）を CT %s の notes に書きました。運用の手順は運用ガイド（5 章）にあります: ${MSG_NB_GUIDE_URL}"
+MSG_NB_GUIDE_URL="https://www.zelogx.com/ja/documents/operation-guide/#5-netbird-%E7%89%88%E3%81%AE%E9%81%8B%E7%94%A8"
+MSG_NB_CFG_NOTES="構成と初期のクレデンシャル（NetBird の owner、SSH）を CT %s の notes に書きました。運用の手順は運用ガイド（5 章）にあります: %s"
 MSG_NB_CFG_DONE="%s の NetBird のサーバーの準備ができました。"
 MSG_NB_CFG_DONE_RESTORED="NetBird のデータを %s から戻しました。利用者と端末は以前のままです。"
 MSG_NB_CFG_DONE_NO_RESTORE="注意: %s の退避は使っていません。もう一度 ./02_vpnSetup.sh を実行すると、この新しいサーバーのデータでその退避を置き換えます。"
@@ -575,7 +575,7 @@ MSG_NB_DONE="NetBird のセットアップが完了しました。
     - LAN の中から開くとき: 下の注意を参照してください（ほかの場所からは案内のページが出ます）
     - 初めてログインすると「Get started with NetBird」の画面が出ます。画面の下の「Skip to Dashboard」を選んでください
   owner・SSH:   CT %s の notes（Proxmox の画面: CT %s > 概要 > メモ）
-  運用ガイド（5 章。利用者の管理、更新、バックアップ）: ${MSG_NB_GUIDE_URL}
+  運用ガイド（5 章。利用者の管理、更新、バックアップ）: %s
   保守（この Proxmox ホストで root で実行）: mslnb status（mslnb help）
   人: ダッシュボードの Users > Invite User で招待します（グループ MSL tenant-XX-users）。招待のリンクは外からも開けます。
       利用者がログインすると、ダッシュボードに NetBird アプリの入れ方と設定（管理 URL）が出ます。

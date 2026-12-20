@@ -90,6 +90,8 @@ readonly PROBE_CLIENT="${SCRIPT_DIR}/lib/msl_probe.py"
 readonly NB_VOLUME_DIR="var/lib/docker/volumes/netbird_netbird_data/_data"
 readonly NB_DATABASES=(store.db idp.db events.db access_logs.db)
 readonly NB_CONF_DIR="etc/msl-netbird"
+# The counts of the access guard (REVIEW_NOTES F-71)
+readonly NB_GUARD_HISTORY="var/lib/msl-netbird/guard/history.tsv"
 
 setup_logging "0211_createNetBirdCT"
 
@@ -173,8 +175,9 @@ nb_data_meta() {
 # Description: Save the NetBird data of the mounted root file system ($2) of
 #              the CT ($1) to nb_data_backup/<domain>/ (data.tar.gz: the
 #              databases of the volume, /opt/netbird/config.yaml, the
-#              routing peer /var/lib/netbird and the allowed countries of the
-#              access guard /etc/msl-netbird/guard.conf; meta.env; owner.env), each
+#              routing peer /var/lib/netbird, the allowed countries of the
+#              access guard /etc/msl-netbird/guard.conf and its counts
+#              /var/lib/msl-netbird/guard/history.tsv; meta.env; owner.env), each
 #              written to a temporary file first. Sets NB_DATA_RESULT:
 #              saved:<dir>, none (no data), incomplete (the setup of the CT
 #              did not finish: the previous backup is kept). Returns 1 on an
@@ -209,6 +212,8 @@ save_nb_data() {
     files+=(opt/netbird/config.yaml var/lib/netbird)
     # The allowed countries of the access guard (v2.2.1 and later; REVIEW_NOTES F-45)
     [[ -s "${root}/${NB_CONF_DIR}/guard.conf" ]] && files+=("${NB_CONF_DIR}/guard.conf")
+    # The counts of the access guard (REVIEW_NOTES F-71)
+    [[ -s "${root}/${NB_GUARD_HISTORY}" ]] && files+=("${NB_GUARD_HISTORY}")
     owner="$(nb_owner_from_notes "$ctid")"
     dir="${MSL_NB_DATA_BACKUP_DIR}/${domain}"
     (umask 077 && mkdir -p "$dir") || return 1
@@ -291,6 +296,11 @@ destroy_netbird_ct() {
     mapfile -t macs < <(vpn_server_macs "$ctid" netbird)
     if pct status "$ctid" | grep -q running; then
         was_running=true
+        # pct stop does not run the ExecStop of the access guard: count the
+        # packets since the last cut first (REVIEW_NOTES F-71). A CT of an
+        # earlier version has no cut: only a warning
+        pct exec "$ctid" -- /usr/local/sbin/msl-netbird-guard cut --reason rebuild >>"$LOG_FILE" 2>&1 \
+            || log_warn "The counts of the access guard of CT ${ctid} since the last cut were not saved (no msl-netbird-guard cut in the CT?)"
         pct stop "$ctid" >>"$LOG_FILE" 2>&1 || die "Failed to stop CT ${ctid} (see ${LOG_FILE})"
     fi
     backup_netbird_data "$ctid" "$was_running"
